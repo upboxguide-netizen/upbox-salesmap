@@ -698,6 +698,9 @@
   #quickChipRow { padding: 3px 10px; }
   #quickChipRow .filter-chip, #quickChipRow .plan-chip { min-height: 38px; }
   #quickChipRow .filter-icon-btn { height: 38px; min-width: 38px; }
+  /* ★ v95: 사진 변환 중 · 읽기 실패 자리표시 */
+  .sp-ph { width: 96px; height: 96px; border-radius: 8px; background: #EEE; display: flex; align-items: center; justify-content: center; text-align: center; padding: 6px; font-size: 12px; line-height: 1.35; color: #6B6B7B; }
+  .sp-ph.err { background: #FDECEA; color: #B71C1C; font-weight: 700; }
 </style>
 </head>
 <body>
@@ -1134,7 +1137,7 @@ const ADMIN_CONTRACT_RADIUS_KM = 10;
 const ADMIN_CONTRACT_MAX_PINS = 500;
 /* ★ v70 상수 — ⚠️ 전부 여기(스크립트 위쪽)에 둔다. 아래로 내리면 TDZ 로 스크립트 전체가 죽을 수 있다(2026-09-28 백지 사고).
    APP_VERSION 은 화면 표시·콘솔 확인용이다. 공지 팝업(notices/*.version)은 서버 값이라 여기와 무관하다. */
-const APP_VERSION = 'v94';   // ★ v94
+const APP_VERSION = 'v95';   // ★ v95
 /* ★ v73: 오늘 갈 곳 — plans/<내 키>/<YYYYMMDD KST>/<업장키>. ★ v75: 읽기는 질의 한 번(orderByKey · limitToLast). ⚠️ 상수·상태는 여기(TDZ). */
 const PLAN_ROOT_ = 'plans';
 const PLAN_TIMEOUT_MS_ = 15000;              // 갈 곳 읽기/쓰기 응답 상한(저장과 같은 15초)
@@ -5425,13 +5428,93 @@ function spLoadDone_() {
   });
 }
 
+/* ★ v95: HEIC/HEIF(갤럭시 '고효율 사진' 등)는 폰 브라우저가 그리지 못한다 → 고르는 즉시 JPG 로 변환한다.
+   변환 라이브러리(heic2any)는 HEIC 를 만났을 때만 CDN 에서 불러온다(평소 용량 0). */
+const SP_HEIC_LIBS_ = ['https://cdnjs.cloudflare.com/ajax/libs/heic2any/0.0.4/heic2any.min.js', 'https://cdn.jsdelivr.net/npm/heic2any@0.0.4/dist/heic2any.min.js'];
+let spHeicPromise_ = null;
+function spLoadHeicLib_() {
+  if (window.heic2any) return Promise.resolve(window.heic2any);
+  if (spHeicPromise_) return spHeicPromise_;
+  spHeicPromise_ = new Promise(function(res, rej) {
+    let i = 0;
+    (function tryNext() {
+      if (i >= SP_HEIC_LIBS_.length) { spHeicPromise_ = null; rej(new Error('HEIC_LIB')); return; }
+      const s = document.createElement('script'); s.src = SP_HEIC_LIBS_[i++]; s.async = true;
+      s.onload = function() { if (window.heic2any) res(window.heic2any); else tryNext(); };
+      s.onerror = function() { try { s.remove(); } catch (e) {} tryNext(); };
+      document.head.appendChild(s);
+    })();
+  });
+  return spHeicPromise_;
+}
+function spIsHeicByName_(f) { return /heic|heif/i.test(f.type || '') || /\.(heic|heif)$/i.test(f.name || ''); }
+function spIsHeic_(f) {   // 이름·형식이 비어 있어도 파일 머리(ftyp 상자)로 판별
+  if (spIsHeicByName_(f)) return Promise.resolve(true);
+  return new Promise(function(res) {
+    try {
+      const r = new FileReader();
+      r.onload = function() {
+        const b = new Uint8Array(r.result);
+        if (b.length < 12) { res(false); return; }
+        const t = String.fromCharCode(b[4], b[5], b[6], b[7]), brand = String.fromCharCode(b[8], b[9], b[10], b[11]);
+        res(t === 'ftyp' && /^(heic|heix|hevc|hevx|heim|heis|mif1|msf1)$/.test(brand));
+      };
+      r.onerror = function() { res(false); };
+      r.readAsArrayBuffer(f.slice(0, 16));
+    } catch (e) { res(false); }
+  });
+}
+function spConvertHeic_(f) {
+  return spLoadHeicLib_().then(function(h2a) {
+    return h2a({ blob: f, toType: 'image/jpeg', quality: 0.85 });
+  }).then(function(out) {
+    const blob = Array.isArray(out) ? out[0] : out;
+    if (!blob) throw new Error('HEIC_EMPTY');
+    return new File([blob], String(f.name || 'photo').replace(/\.(heic|heif)$/i, '') + '.jpg', { type: 'image/jpeg', lastModified: f.lastModified || Date.now() });
+  });
+}
+const SP_WHY_ = {
+  HEIC: 'HEIC 사진을 JPG 로 바꾸지 못했습니다. 인터넷 연결을 확인하고 다시 선택하거나, 카메라의 고효율 사진을 끄고 JPG 로 선택해주세요.',
+  READ: '이 사진을 읽을 수 없습니다. 폰에 저장된 다른 사진을 고르거나, 갤러리에서 사진을 다시 저장한 뒤 선택해주세요.'
+};
+// 한 장을 JPG 로 바꿔 미리보기 주소를 새로 만든다. 실패하면 '읽기 실패'로 표시하고 이유를 알려 준다.
+function spConvertPending_(st, p) {
+  p.state = 'prep'; spRenderPending_();
+  spMsg_('HEIC 사진을 JPG 로 바꾸는 중입니다…');
+  return spConvertHeic_(p.file).then(function(nf) {
+    if (spState_ !== st || st.pending.indexOf(p) < 0) return;
+    try { if (p.url) URL.revokeObjectURL(p.url); } catch (e) {}
+    p.file = nf; p.url = URL.createObjectURL(nf); p.state = 'wait'; p.converted = true;
+  }, function() {
+    if (spState_ !== st || st.pending.indexOf(p) < 0) return;
+    p.state = 'bad'; p.why = 'HEIC'; spMsg_(SP_WHY_.HEIC, 'err');
+  }).then(function() { if (spState_ === st) { if (!st.pending.some(function(x) { return x.state === 'prep'; }) && !st.pending.some(function(x) { return x.state === 'bad'; })) spMsg_(''); spRenderPending_(); } });
+}
+// 미리보기가 깨졌을 때: HEIC 면 변환, 아니면 읽을 수 없는 사진으로 표시
+function spOnPreviewFail_(st, p) {
+  if (spState_ !== st || p.state !== 'wait' || p.probed) return;
+  p.probed = true;
+  spIsHeic_(p.file).then(function(isH) {
+    if (spState_ !== st || st.pending.indexOf(p) < 0) return;
+    if (isH && !p.converted) { spConvertPending_(st, p); return; }
+    p.state = 'bad'; p.why = 'READ'; spMsg_(SP_WHY_.READ, 'err'); spRenderPending_();
+  });
+}
 function spAddFiles_(list) {
   if (!spState_) return;
+  const st = spState_;
   Array.prototype.forEach.call(list || [], function(f) {
-    if (!/^image\//.test(f.type || 'image/jpeg')) return;
-    spState_.pending.push({ id: spNewId_(), file: f, url: URL.createObjectURL(f), state: 'wait', thumb: '', takenAt: new Date(f.lastModified || Date.now()).toISOString() });
+    const byName = spIsHeicByName_(f);
+    if (!/^image\//.test(f.type || 'image/jpeg') && !byName && f.type !== 'application/octet-stream') return;
+    const p = { id: spNewId_(), file: f, url: '', state: 'wait', thumb: '', takenAt: new Date(f.lastModified || Date.now()).toISOString() };
+    st.pending.push(p);
+    if (byName) { spConvertPending_(st, p); return; }                       // HEIC: 바로 변환
+    p.url = URL.createObjectURL(f);
+    if (!f.type || f.type === 'application/octet-stream') {                 // 형식이 비어 있으면 파일 머리로 한 번 더 본다
+      spIsHeic_(f).then(function(isH) { if (isH && spState_ === st && st.pending.indexOf(p) >= 0 && !p.converted) spConvertPending_(st, p); });
+    }
   });
-  spState_.warned = false; spAskClear_();
+  st.warned = false; spAskClear_();
   spRenderPending_();
 }
 function spClearPending_() {
@@ -5445,15 +5528,17 @@ function spRenderPending_() {
   if (!box) return;
   wrap.hidden = st.pending.length === 0;
   document.getElementById('sp_stN').textContent = st.pending.length ? '· ' + st.pending.length + '장' : '';
-  document.getElementById('sp_go').disabled = st.busy;
+  document.getElementById('sp_go').disabled = st.busy || st.pending.some(function(x) { return x.state === 'prep'; });   // ★ v95: 변환 중에는 추가를 막는다
   document.getElementById('sp_clear').disabled = st.busy;
   box.innerHTML = '';
   st.pending.forEach(function(p, i) {
     const d = document.createElement('div'); d.className = 'sp-it'; d.dataset.id = p.id;
+    const ph = p.state === 'prep' ? '<div class="sp-ph">변환 중…</div>' : (p.state === 'bad' ? '<div class="sp-ph err">읽을 수 없는 사진</div>' : '');
     d.innerHTML = '<span class="sp-no">' + (st.done.length + i + 1) + '</span>' +
-      (p.state === 'up' ? '<span class="sp-st">추가 중</span>' : p.state === 'err' ? '<span class="sp-st err">실패</span>' : '') +
-      '<img alt="추가할 사진 ' + (i + 1) + '"><button type="button" class="sp-x">삭제</button>';
-    d.querySelector('img').src = p.url;
+      (p.state === 'up' ? '<span class="sp-st">추가 중</span>' : p.state === 'err' ? '<span class="sp-st err">실패</span>' : p.state === 'prep' ? '<span class="sp-st">변환 중</span>' : p.state === 'bad' ? '<span class="sp-st err">읽기 실패</span>' : '') +
+      (ph || '<img alt="추가할 사진 ' + (i + 1) + '">') + '<button type="button" class="sp-x">삭제</button>';
+    const im = d.querySelector('img');
+    if (im) { im.onerror = function() { spOnPreviewFail_(st, p); }; im.src = p.url; }
     const x = d.querySelector('.sp-x'); x.disabled = st.busy;
     x.onclick = function() { try { URL.revokeObjectURL(p.url); } catch (e) {} st.pending = st.pending.filter(function(y) { return y !== p; }); spRenderPending_(); };
     box.appendChild(d);
@@ -5535,7 +5620,9 @@ function spSortable_(box, onDone) {
 /* 긴 변 1600px JPEG(0.8) + 320px 썸네일(0.6). 휴대폰 원본(4~8MB)을 그대로 올리지 않는다 */
 function spLoadImage_(file) {
   if (window.createImageBitmap) {
-    return createImageBitmap(file, { imageOrientation: 'from-image' }).catch(function() { return spImgEl_(file); });
+    return createImageBitmap(file, { imageOrientation: 'from-image' })
+      .catch(function() { return createImageBitmap(file, { imageOrientation: 'from-image', resizeWidth: SP_LONG_EDGE_, resizeQuality: 'medium' }); })   // ★ v95: 초대형 사진은 읽으면서 줄인다
+      .catch(function() { return spImgEl_(file); });
   }
   return spImgEl_(file);
 }
@@ -5556,6 +5643,8 @@ function spToB64_(img, edge, q) {
 
 function spUploadAll_() {
   const st = spState_; if (!st || st.busy || !st.pending.length) return;
+  if (st.pending.some(function(x) { return x.state === 'prep'; })) { st.afterUpload = null; spMsg_('사진을 변환하는 중입니다. 잠시 후 다시 눌러주세요.', 'warn'); return; }   // ★ v95
+  if (!st.pending.some(function(x) { return x.state === 'wait'; })) { st.afterUpload = null; spMsg_('추가할 수 있는 사진이 없습니다. 읽을 수 없는 사진은 삭제하고 다시 선택해주세요.', 'err'); return; }
   st.busy = true; st.warned = false; st.upFail = 0; spTouchSaved_(); spAskClear_(); spRenderPending_();
   let ok = 0, fail = 0;
   function next() {
@@ -5678,7 +5767,7 @@ function spGuardSave_(doSave) {
     spMsg_('사진 변경을 모두 마친 뒤 자동으로 저장합니다.', 'warn');
     return true;
   }
-  const n = st.pending.length;
+  const n = st.pending.filter(function(x) { return x.state !== 'bad'; }).length;   // ★ v95
   if (!n || st.warned) return false;
   st.warned = true;
   const a = document.getElementById('sp_ask');
