@@ -702,9 +702,6 @@
   .sp-ph { width: 96px; height: 96px; border-radius: 8px; background: #EEE; display: flex; align-items: center; justify-content: center; text-align: center; padding: 6px; font-size: 12px; line-height: 1.35; color: #6B6B7B; }
   .sp-ph.err { background: #FDECEA; color: #B71C1C; font-weight: 700; }
   /* ★ v96: 추가한 사진 한 줄 — 순서 이동 버튼 · 처리 중 사진은 끌 수 없음 */
-  .sp-mv { display: flex; gap: 4px; margin-top: 4px; }
-  .sp-mv button { flex: 1; min-height: 32px; border: 1px solid #D6D6E0; border-radius: 6px; background: #fff; color: var(--navy); font-size: 13px; font-family: inherit; cursor: pointer; touch-action: manipulation; }
-  .sp-mv button:disabled { opacity: .35; cursor: default; }
   .sp-lock { cursor: default; touch-action: auto; }
   .sp-x:disabled { opacity: .6; cursor: default; }
 </style>
@@ -1143,7 +1140,7 @@ const ADMIN_CONTRACT_RADIUS_KM = 10;
 const ADMIN_CONTRACT_MAX_PINS = 500;
 /* ★ v70 상수 — ⚠️ 전부 여기(스크립트 위쪽)에 둔다. 아래로 내리면 TDZ 로 스크립트 전체가 죽을 수 있다(2026-09-28 백지 사고).
    APP_VERSION 은 화면 표시·콘솔 확인용이다. 공지 팝업(notices/*.version)은 서버 값이라 여기와 무관하다. */
-const APP_VERSION = 'v96';   // ★ v96
+const APP_VERSION = 'v97';   // ★ v97
 /* ★ v73: 오늘 갈 곳 — plans/<내 키>/<YYYYMMDD KST>/<업장키>. ★ v75: 읽기는 질의 한 번(orderByKey · limitToLast). ⚠️ 상수·상태는 여기(TDZ). */
 const PLAN_ROOT_ = 'plans';
 const PLAN_TIMEOUT_MS_ = 15000;              // 갈 곳 읽기/쓰기 응답 상한(저장과 같은 15초)
@@ -5370,6 +5367,7 @@ function setVal(id, v) {
    서버: 신규업장추가시트적재.js doPost → 학교사진.js (uploadSchoolPhoto / listMySchoolPhotos / reorderSchoolPhotos / deleteSchoolPhoto).
    저장 버튼과는 따로 — 사진은 '올리기'를 눌러야 올라간다. 순서가 곧 동선 순서다. */
 const SP_LONG_EDGE_ = 1600, SP_THUMB_EDGE_ = 320, SP_TRIES_ = 3, SP_TIMEOUT_MS_ = 60000;
+let spSeq_ = 0;   // ★ v97: 사진을 고른 순서(동시에 올려도 이 순서대로 화면에 넣는다)
 let spState_ = null;   // { store, uid, pending:[{id,file,url,state,thumb}], done:[{id,thumb,order}], busy, warned }
 function spCreds_() { return currentUser ? { name: currentUser.name, code: currentUser.code } : null; }
 function spNewId_() { return 'p' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
@@ -5394,7 +5392,7 @@ function initSchoolPhotos_(store) {
     '<div class="sp-btns"><button type="button" class="sp-btn" id="sp_add">사진 선택</button><button type="button" class="sp-btn" id="sp_shot">바로 촬영</button></div>' +
     '<input type="file" id="sp_f1" accept="image/*" multiple hidden><input type="file" id="sp_f2" accept="image/*" capture="environment" hidden>' +
     '<div class="sp-h">추가한 사진 <span class="sp-n" id="sp_doneN"></span></div>' +
-    '<p class="sp-sub" style="margin:0 0 6px;">사진을 고르면 바로 올라갑니다. 순서는 ◀ ▶ 버튼이나 끌어서 바꾸고, 바꾸면 자동으로 저장됩니다.</p>' +
+    '<p class="sp-sub" style="margin:0 0 6px;">사진을 고르면 바로 올라갑니다. 순서는 사진을 끌어서(터치는 길게 눌렀다가) 바꾸고, 바꾸면 자동으로 저장됩니다.</p>' +
     '<div class="sp-strip" id="sp_done"><div class="sp-empty">불러오는 중…</div></div>' +
     '<div id="sp_ask"></div><p class="sp-msg" id="sp_msg"></p>';
   try { spUpdateReq_(); } catch (e) {}   // ★ v93: 폐기물 종류를 바꿀 때마다 바로 표시
@@ -5464,7 +5462,9 @@ function spIsHeic_(f) {   // 이름·형식이 비어 있어도 파일 머리(ft
     } catch (e) { res(false); }
   });
 }
-function spConvertHeic_(f) {
+let spHeicChain_ = Promise.resolve();   // ★ v97: HEIC 변환은 한 장씩 차례로
+function spConvertHeic_(f) { const run = spHeicChain_.then(function() { return spConvertHeicOne_(f); }); spHeicChain_ = run.catch(function() {}); return run; }
+function spConvertHeicOne_(f) {
   return spLoadHeicLib_().then(function(h2a) {
     return h2a({ blob: f, toType: 'image/jpeg', quality: 0.85 });
   }).then(function(out) {
@@ -5500,7 +5500,7 @@ function spAddFiles_(list) {
   Array.prototype.forEach.call(list || [], function(f) {
     const byName = spIsHeicByName_(f);
     if (!/^image\//.test(f.type || 'image/jpeg') && !byName && f.type !== 'application/octet-stream') return;
-    const p = { id: spNewId_(), file: f, url: '', state: 'wait', thumb: '', takenAt: new Date(f.lastModified || Date.now()).toISOString() };
+    const p = { id: spNewId_(), seq: ++spSeq_, file: f, url: '', state: 'wait', thumb: '', takenAt: new Date(f.lastModified || Date.now()).toISOString() };
     st.pending.push(p);
     if (byName) { spConvertPending_(st, p); return; }                       // HEIC: 바로 변환
     p.url = URL.createObjectURL(f);
@@ -5538,13 +5538,8 @@ function spRenderDone_() {
   st.done.forEach(function(p, i) {
     const d = document.createElement('div'); d.className = 'sp-it'; d.dataset.id = p.id;
     d.innerHTML = '<span class="sp-no">' + (i + 1) + '</span><img alt="동선 ' + (i + 1) + '번 사진">' +
-      '<div class="sp-mv"><button type="button" class="sp-mvl" aria-label="동선 ' + (i + 1) + '번을 앞으로">◀</button><button type="button" class="sp-mvr" aria-label="동선 ' + (i + 1) + '번을 뒤로">▶</button></div>' +
       '<button type="button" class="sp-x">삭제</button>';
     if (p.thumb) d.querySelector('img').src = p.thumb;
-    const l = d.querySelector('.sp-mvl'), r = d.querySelector('.sp-mvr');
-    l.disabled = i === 0; r.disabled = i === st.done.length - 1;
-    l.onclick = function() { spMove_(i, -1); };
-    r.onclick = function() { spMove_(i, 1); };
     const x = d.querySelector('.sp-x');
     x.onclick = function() {
       if (!x.classList.contains('ask')) {
@@ -5559,7 +5554,7 @@ function spRenderDone_() {
   st.pending.forEach(function(p, j) {   // 올리는 중·올리지 못한·읽을 수 없는 사진: 맨 뒤에 같이 보인다(끌 수 없음)
     const d = document.createElement('div'); d.className = 'sp-it sp-lock'; d.dataset.id = p.id;
     const ph = p.state === 'prep' ? '<div class="sp-ph">변환 중…</div>' : (p.state === 'bad' ? '<div class="sp-ph err">읽을 수 없는 사진</div>' : (p.noPreview || !p.url ? '<div class="sp-ph">미리보기 없음</div>' : ''));
-    const badge = p.state === 'up' ? '<span class="sp-st">올리는 중</span>' : p.state === 'wait' ? '<span class="sp-st">대기</span>' : p.state === 'prep' ? '<span class="sp-st">변환 중</span>' :
+    const badge = p.state === 'up' ? '<span class="sp-st sp-up" data-t0="' + (p.t0 || Date.now()) + '">올리는 중</span>' : p.state === 'wait' ? '<span class="sp-st">대기</span>' : p.state === 'prep' ? '<span class="sp-st">변환 중</span>' :
                   p.state === 'err' ? '<span class="sp-st err">올리기 실패</span>' : '<span class="sp-st err">읽기 실패</span>';
     d.innerHTML = '<span class="sp-no">' + (st.done.length + j + 1) + '</span>' + badge + (ph || '<img alt="올리는 중인 사진 ' + (j + 1) + '">') + '<button type="button" class="sp-x"></button>';
     const im = d.querySelector('img');
@@ -5571,16 +5566,6 @@ function spRenderDone_() {
     box.appendChild(d);
   });
 }
-// 추가한 사진의 순서를 한 칸 옮기고 바로 저장한다(끌어서 바꾼 것과 같은 저장 경로)
-function spMove_(i, dir) {
-  const st = spState_; if (!st) return;
-  const j = i + dir;
-  if (j < 0 || j >= st.done.length) return;
-  const a = st.done[i]; st.done[i] = st.done[j]; st.done[j] = a;
-  spRenderDone_();
-  spSaveOrder_();
-}
-
 /* 드래그 정렬 — 이동·놓기는 document 에서 받는다(끄는 도중 DOM 순서를 바꾸면 요소의 포인터 캡처가 풀리므로).
    마우스: 6px 움직이면 시작. 터치: 250ms 눌러야 시작(그 전엔 가로 스크롤). */
 function spSortable_(box, onDone) {
@@ -5646,48 +5631,79 @@ function spToB64_(img, edge, q) {
   return c.toDataURL('image/jpeg', q).split(',')[1] || '';
 }
 
-// ★ v96: 대기 중인 사진을 순서대로 한 장씩 올린다. 이미 올리는 중이면 아무것도 하지 않는다(끝나면 스스로 이어서 확인).
+// ★ v97: 대기 중인 사진을 최대 SP_CONCURRENCY_ 장씩 동시에 올린다. 끝나는 대로 다음 사진을 이어서 올린다.
+const SP_CONCURRENCY_ = 3;
+let spTickTimer_ = null;
+function spTick_() {   // 올리는 중 사진의 경과 초(화면을 다시 그리지 않고 글자만 바꾼다 — 끌기 중에도 안 끊긴다)
+  document.querySelectorAll('#sp_done .sp-up').forEach(function(e) {
+    e.textContent = '올리는 중 ' + Math.max(0, Math.round((Date.now() - Number(e.dataset.t0)) / 1000)) + '초';
+  });
+}
+// 고른 순서(seq)대로 위치를 잡는다. 서버에서 불러온 사진(seq 없음)은 항상 앞에 둔다.
+function spInsertDone_(st, item) {
+  let i = st.done.length;
+  while (i > 0 && st.done[i - 1].seq !== undefined && item.seq !== undefined && st.done[i - 1].seq > item.seq) i--;
+  st.done.splice(i, 0, item);
+}
+function spMsgProgress_(st) {
+  const left = st.pending.filter(function(x) { return x.state === 'prep' || x.state === 'wait' || x.state === 'up'; }).length;
+  spMsg_('사진을 올리는 중… ' + st.batchOk + '장 완료 · ' + left + '장 남음');
+}
 function spPump_() {
-  const st = spState_; if (!st || st.busy) return;
-  if (!st.pending.some(function(x) { return x.state === 'wait'; })) return;
-  st.busy = true; st.warned = false; st.upFail = 0; st.batchOk = 0; st.batchFail = 0; spTouchSaved_(); spAskClear_();
-  function next() {
-    if (spState_ !== st) return;
-    const p = st.pending.find(function(x) { return x.state === 'wait'; });
-    if (!p) return finish();
-    p.state = 'up'; spRenderDone_(); spMsg_('사진을 올리는 중… (' + (st.batchOk + 1) + '번째)');
-    spUploadOne_(p).then(function() {
-      st.batchOk++;
+  const st = spState_; if (!st) return;
+  function finish() {
+    st.busy = false;
+    if (spTickTimer_) { clearInterval(spTickTimer_); spTickTimer_ = null; }
+    const nBad = st.pending.filter(function(x) { return x.state === 'bad'; }).length;
+    const sec = Math.max(1, Math.round((Date.now() - st.batchT0) / 1000));
+    if (st.batchFail) spMsg_(st.batchFail + '장을 올리지 못했습니다. 사진 아래 「다시 시도」를 눌러주세요.', 'err');
+    else if (st.batchOk && !nBad) spMsg_(st.batchOk + '장 추가했습니다 (' + sec + '초).');
+    st.upFail = st.batchFail;
+    // 동시에 올리면 서버가 먼저 받은 순서로 번호를 붙일 수 있다 → 화면(고른 순서)과 다르면 한 번 맞춘다
+    if (st.done.some(function(d, i) { return i > 0 && d.order !== undefined && st.done[i - 1].order !== undefined && st.done[i - 1].order > d.order; })) spSaveOrder_();
+    spRenderDone_(); spIdle_(st);
+    spPump_();   // 그 사이 새로 대기가 된 사진(변환 끝)이 있으면 이어서
+  }
+  function startOne(p) {
+    if (!st.busy) {
+      st.busy = true; st.batchOk = 0; st.batchFail = 0; st.batchT0 = Date.now(); st.warned = false; st.upFail = 0;
+      spTouchSaved_(); spAskClear_();
+      if (!spTickTimer_) spTickTimer_ = setInterval(spTick_, 1000);
+    }
+    st.active = (st.active || 0) + 1;
+    p.state = 'up'; p.t0 = Date.now(); spRenderDone_(); spMsgProgress_(st);
+    spUploadOne_(p).then(function(r) {
+      st.active--;
+      if (spState_ !== st) return;
+      st.batchOk++; p.ms = r && r.ms;
+      try { console.log('[사진 올리기]', p.file.name, Math.round((Date.now() - p.t0) / 1000) + '초', p.ms ? JSON.stringify(p.ms) : ''); } catch (e) {}
       st.pending = st.pending.filter(function(x) { return x !== p; });
       try { if (p.url) URL.revokeObjectURL(p.url); } catch (e) {}
-      spRenderDone_(); next();
+      spRenderDone_(); spMsgProgress_(st); spPump_();
     }, function(e) {
+      st.active--;
+      if (spState_ !== st) return;
       if (e && e.message === 'IMG' && !p.converted) {   // 읽지 못했다 → 이름이 JPG 인 HEIC 일 수 있어 한 번 더 본다
         spIsHeic_(p.file).then(function(isH) {
           if (spState_ !== st || st.pending.indexOf(p) < 0) return;
           if (isH) { spConvertPending_(st, p); return; }
           p.state = 'bad'; p.why = 'READ'; spMsg_(SP_WHY_.READ, 'err'); spRenderDone_(); spIdle_(st);
         });
-        next(); return;
+        spPump_(); return;
       }
-      st.batchFail++; p.state = p.why === 'READ' ? 'bad' : 'err';
+      st.batchFail++; p.state = 'err';
       if (e && (e.message === 'INVALID' || e.message === 'NO_LOGIN' || e.message === 'RATE_LIMITED')) {   // 더 시도해도 같다 → 남은 사진도 '다시 시도'로 두고 멈춘다
         st.pending.forEach(function(x) { if (x.state === 'wait') x.state = 'err'; });
-        spRenderDone_(); finish(); return;
       }
-      spRenderDone_(); next();
+      spRenderDone_(); spMsgProgress_(st); spPump_();
     });
   }
-  function finish() {
-    st.busy = false;
-    const nBad = st.pending.filter(function(x) { return x.state === 'bad'; }).length;
-    if (st.batchFail) spMsg_(st.batchFail + '장을 올리지 못했습니다. 사진 아래 「다시 시도」를 눌러주세요.', 'err');
-    else if (st.batchOk && !nBad) spMsg_(st.batchOk + '장 추가했습니다. 순서는 ◀ ▶ 로 바꿀 수 있습니다.');
-    st.upFail = st.batchFail;
-    spRenderDone_(); spIdle_(st);
-    spPump_();   // 그 사이 새로 대기가 된 사진(변환 끝)이 있으면 이어서
+  while ((st.active || 0) < SP_CONCURRENCY_) {
+    const p = st.pending.find(function(x) { return x.state === 'wait'; });
+    if (!p) break;
+    startOne(p);
   }
-  next();
+  if (!(st.active > 0) && st.busy) finish();
 }
 function spUploadOne_(p) {
   const st = spState_;
@@ -5701,7 +5717,7 @@ function spUploadOne_(p) {
       n++;
       return spCall_({ action: 'uploadSchoolPhoto', schoolName: spDisplayName_(st), category: isSchoolStore_(st.store) ? 'school' : 'general', photoId: p.id, data: data, thumb: thumb, takenAt: p.takenAt }).then(function(r) {
         if (!r || !r.ok) { const er = new Error((r && r.error) || 'UPLOAD_FAIL'); er.fatal = (r && (r.error === 'INVALID' || r.error === 'TOO_LARGE' || r.error === 'RATE_LIMITED')); throw er; }
-        if (spState_ === st) st.done.push({ id: p.id, thumb: p.thumb, order: r.order });
+        if (spState_ === st) spInsertDone_(st, { id: p.id, thumb: p.thumb, order: r.order, seq: p.seq });
         if (r.share === 'NO_EMAIL' || r.share === 'SHARE_BLOCKED') spMsg_('폴더 보기 권한은 아직 못 드렸습니다. 사진은 앱에서 볼 수 있고, 본사에서 곧 처리합니다.', 'warn');
         return r;
       }).catch(function(e) {
@@ -5724,6 +5740,7 @@ function spSaveOrder_() {
     spCall_({ action: 'reorderSchoolPhotos', orderedIds: st.done.map(function(p) { return p.id; }) }, 45000).then(function(r) {
       if (!r || !r.ok) throw new Error('FAIL');
       spMsg_('순서를 저장했습니다.');
+      st.done.forEach(function(d, i) { d.order = i + 1; });   // ★ v97: 화면 번호 = 서버 번호
       st.reorderPending = false; spIdle_(st);
     }).catch(function() {
       spMsg_('순서를 저장하지 못했습니다. 사진을 다시 끌어 놓아주세요.', 'err');
