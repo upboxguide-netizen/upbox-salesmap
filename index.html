@@ -1140,7 +1140,7 @@ const ADMIN_CONTRACT_RADIUS_KM = 10;
 const ADMIN_CONTRACT_MAX_PINS = 500;
 /* ★ v70 상수 — ⚠️ 전부 여기(스크립트 위쪽)에 둔다. 아래로 내리면 TDZ 로 스크립트 전체가 죽을 수 있다(2026-09-28 백지 사고).
    APP_VERSION 은 화면 표시·콘솔 확인용이다. 공지 팝업(notices/*.version)은 서버 값이라 여기와 무관하다. */
-const APP_VERSION = 'v97';   // ★ v97
+const APP_VERSION = 'v98';   // ★ v98
 /* ★ v73: 오늘 갈 곳 — plans/<내 키>/<YYYYMMDD KST>/<업장키>. ★ v75: 읽기는 질의 한 번(orderByKey · limitToLast). ⚠️ 상수·상태는 여기(TDZ). */
 const PLAN_ROOT_ = 'plans';
 const PLAN_TIMEOUT_MS_ = 15000;              // 갈 곳 읽기/쓰기 응답 상한(저장과 같은 15초)
@@ -4822,7 +4822,10 @@ function buildFailReasonOptions_(wasteType, isSchool) {
 // (저장된 기록이 있으면 loadMyVisit → fillVisitFormFromCurrent_ 가 그 폐기물의 기록으로 다시 채운다)
 function isSchoolStore_(store) {
   if (!store) return false;
-  return storeBizCode_(store) === 's' || /(초등학교|중학교|고등학교|특수학교)\s*$/.test(String(store.name || ''));
+  if (storeBizCode_(store) === 's' || /(초등학교|중학교|고등학교|특수학교)\s*$/.test(String(store.name || ''))) return true;
+  // ★ v98: '학교영업' 프로젝트에 들어 있는 핀은 학교다(프로젝트 = 허브 학교 목록). 이름·bt 로 못 알아보는 서울정민학교 같은 곳 대비
+  const pr = store.projects;
+  return !!(pr && typeof pr === 'object' && Object.keys(pr).some(function(k) { return String(k).indexOf('학교') !== -1; }));
 }
 // 학교 업장이면 예상계약일자 대신 예상계약결정시기를 보인다(학교가 아니면 반대)
 function applyDecisionPeriodUI_() {
