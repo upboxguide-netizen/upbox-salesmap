@@ -701,6 +701,12 @@
   /* ★ v95: 사진 변환 중 · 읽기 실패 자리표시 */
   .sp-ph { width: 96px; height: 96px; border-radius: 8px; background: #EEE; display: flex; align-items: center; justify-content: center; text-align: center; padding: 6px; font-size: 12px; line-height: 1.35; color: #6B6B7B; }
   .sp-ph.err { background: #FDECEA; color: #B71C1C; font-weight: 700; }
+  /* ★ v96: 추가한 사진 한 줄 — 순서 이동 버튼 · 처리 중 사진은 끌 수 없음 */
+  .sp-mv { display: flex; gap: 4px; margin-top: 4px; }
+  .sp-mv button { flex: 1; min-height: 32px; border: 1px solid #D6D6E0; border-radius: 6px; background: #fff; color: var(--navy); font-size: 13px; font-family: inherit; cursor: pointer; touch-action: manipulation; }
+  .sp-mv button:disabled { opacity: .35; cursor: default; }
+  .sp-lock { cursor: default; touch-action: auto; }
+  .sp-x:disabled { opacity: .6; cursor: default; }
 </style>
 </head>
 <body>
@@ -1137,7 +1143,7 @@ const ADMIN_CONTRACT_RADIUS_KM = 10;
 const ADMIN_CONTRACT_MAX_PINS = 500;
 /* ★ v70 상수 — ⚠️ 전부 여기(스크립트 위쪽)에 둔다. 아래로 내리면 TDZ 로 스크립트 전체가 죽을 수 있다(2026-09-28 백지 사고).
    APP_VERSION 은 화면 표시·콘솔 확인용이다. 공지 팝업(notices/*.version)은 서버 값이라 여기와 무관하다. */
-const APP_VERSION = 'v95';   // ★ v95
+const APP_VERSION = 'v96';   // ★ v96
 /* ★ v73: 오늘 갈 곳 — plans/<내 키>/<YYYYMMDD KST>/<업장키>. ★ v75: 읽기는 질의 한 번(orderByKey · limitToLast). ⚠️ 상수·상태는 여기(TDZ). */
 const PLAN_ROOT_ = 'plans';
 const PLAN_TIMEOUT_MS_ = 15000;              // 갈 곳 읽기/쓰기 응답 상한(저장과 같은 15초)
@@ -5387,10 +5393,8 @@ function initSchoolPhotos_(store) {
     '<p class="sp-sub">차량이 들어와 수거함까지 가는 길을 순서대로 찍어주세요. 사진 순서가 동선 순서입니다. 폐기물 종류별로 따로 보관됩니다. 계약 신청서는 본사가 대신 넣어드릴 수 없어, 추가한 사진을 파트너님 전용 드라이브 폴더로 공유해 드립니다. 신청서를 낼 때 그 폴더에서 꺼내 쓰세요.</p>' +
     '<div class="sp-btns"><button type="button" class="sp-btn" id="sp_add">사진 선택</button><button type="button" class="sp-btn" id="sp_shot">바로 촬영</button></div>' +
     '<input type="file" id="sp_f1" accept="image/*" multiple hidden><input type="file" id="sp_f2" accept="image/*" capture="environment" hidden>' +
-    '<div id="sp_stageWrap" hidden><div class="sp-h">추가할 사진 <span class="sp-n" id="sp_stN"></span><span class="sp-grow"></span>' +
-    '<button type="button" class="sp-btn" id="sp_clear" style="min-height:36px;">모두 삭제</button><button type="button" class="sp-btn main" id="sp_go" style="min-height:36px;">추가</button></div>' +
-    '<div class="sp-strip" id="sp_stage"></div><p class="sp-sub" style="margin:0;">끌어서 순서를 바꿀 수 있습니다. 터치는 길게 눌렀다가 끌어주세요.</p></div>' +
     '<div class="sp-h">추가한 사진 <span class="sp-n" id="sp_doneN"></span></div>' +
+    '<p class="sp-sub" style="margin:0 0 6px;">사진을 고르면 바로 올라갑니다. 순서는 ◀ ▶ 버튼이나 끌어서 바꾸고, 바꾸면 자동으로 저장됩니다.</p>' +
     '<div class="sp-strip" id="sp_done"><div class="sp-empty">불러오는 중…</div></div>' +
     '<div id="sp_ask"></div><p class="sp-msg" id="sp_msg"></p>';
   try { spUpdateReq_(); } catch (e) {}   // ★ v93: 폐기물 종류를 바꿀 때마다 바로 표시
@@ -5398,12 +5402,6 @@ function initSchoolPhotos_(store) {
   document.getElementById('sp_shot').onclick = function() { document.getElementById('sp_f2').click(); };
   ['sp_f1', 'sp_f2'].forEach(function(id) {
     document.getElementById(id).addEventListener('change', function(e) { spAddFiles_(e.target.files); e.target.value = ''; });
-  });
-  document.getElementById('sp_clear').onclick = function() { spClearPending_(); };
-  document.getElementById('sp_go').onclick = function() { spUploadAll_(); };
-  spSortable_(document.getElementById('sp_stage'), function(ids) {
-    spState_.pending = ids.map(function(id) { return spState_.pending.find(function(p) { return p.id === id; }); }).filter(Boolean);
-    spRenderPending_();
   });
   spSortable_(document.getElementById('sp_done'), function(ids) {
     spState_.done = ids.map(function(id) { return spState_.done.find(function(p) { return p.id === id; }); }).filter(Boolean);
@@ -5418,7 +5416,9 @@ function spLoadDone_() {
   spCall_({ action: 'listMySchoolPhotos' }, 20000).then(function(r) {
     if (spState_ !== st) return;
     if (!r || !r.ok) throw new Error((r && r.error) || 'LIST_FAIL');
-    st.done = (r.photos || []).map(function(p) { return { id: p.id, thumb: p.thumb ? 'data:image/jpeg;base64,' + p.thumb : '', order: p.order }; });
+    const srv = (r.photos || []).map(function(p) { return { id: p.id, thumb: p.thumb ? 'data:image/jpeg;base64,' + p.thumb : '', order: p.order }; });
+    st.done.forEach(function(d) { if (!srv.some(function(s) { return s.id === d.id; })) srv.push(d); });   // ★ v96: 목록을 받는 동안 바로 올린 사진 보존
+    st.done = srv;
     st.loaded = true;
     spRenderDone_();
   }).catch(function(e) {
@@ -5477,9 +5477,9 @@ const SP_WHY_ = {
   HEIC: 'HEIC 사진을 JPG 로 바꾸지 못했습니다. 인터넷 연결을 확인하고 다시 선택하거나, 카메라의 고효율 사진을 끄고 JPG 로 선택해주세요.',
   READ: '이 사진을 읽을 수 없습니다. 폰에 저장된 다른 사진을 고르거나, 갤러리에서 사진을 다시 저장한 뒤 선택해주세요.'
 };
-// 한 장을 JPG 로 바꿔 미리보기 주소를 새로 만든다. 실패하면 '읽기 실패'로 표시하고 이유를 알려 준다.
+// 한 장을 JPG 로 바꿔 미리보기 주소를 새로 만든 뒤 바로 올린다. 실패하면 '읽기 실패'로 표시하고 이유를 알려 준다.
 function spConvertPending_(st, p) {
-  p.state = 'prep'; spRenderPending_();
+  p.state = 'prep'; spRenderDone_();
   spMsg_('HEIC 사진을 JPG 로 바꾸는 중입니다…');
   return spConvertHeic_(p.file).then(function(nf) {
     if (spState_ !== st || st.pending.indexOf(p) < 0) return;
@@ -5488,16 +5488,10 @@ function spConvertPending_(st, p) {
   }, function() {
     if (spState_ !== st || st.pending.indexOf(p) < 0) return;
     p.state = 'bad'; p.why = 'HEIC'; spMsg_(SP_WHY_.HEIC, 'err');
-  }).then(function() { if (spState_ === st) { if (!st.pending.some(function(x) { return x.state === 'prep'; }) && !st.pending.some(function(x) { return x.state === 'bad'; })) spMsg_(''); spRenderPending_(); } });
-}
-// 미리보기가 깨졌을 때: HEIC 면 변환, 아니면 읽을 수 없는 사진으로 표시
-function spOnPreviewFail_(st, p) {
-  if (spState_ !== st || p.state !== 'wait' || p.probed) return;
-  p.probed = true;
-  spIsHeic_(p.file).then(function(isH) {
-    if (spState_ !== st || st.pending.indexOf(p) < 0) return;
-    if (isH && !p.converted) { spConvertPending_(st, p); return; }
-    p.state = 'bad'; p.why = 'READ'; spMsg_(SP_WHY_.READ, 'err'); spRenderPending_();
+  }).then(function() {
+    if (spState_ !== st) return;
+    if (!st.pending.some(function(x) { return x.state === 'prep'; }) && !st.pending.some(function(x) { return x.state === 'bad'; }) && !st.busy) spMsg_('');
+    spRenderDone_(); spPump_(); spIdle_(st);
   });
 }
 function spAddFiles_(list) {
@@ -5510,40 +5504,20 @@ function spAddFiles_(list) {
     st.pending.push(p);
     if (byName) { spConvertPending_(st, p); return; }                       // HEIC: 바로 변환
     p.url = URL.createObjectURL(f);
-    if (!f.type || f.type === 'application/octet-stream') {                 // 형식이 비어 있으면 파일 머리로 한 번 더 본다
-      spIsHeic_(f).then(function(isH) { if (isH && spState_ === st && st.pending.indexOf(p) >= 0 && !p.converted) spConvertPending_(st, p); });
+    if (!f.type || f.type === 'application/octet-stream') {                 // 형식이 비어 있으면 올리기 전에 파일 머리로 한 번 더 본다
+      p.state = 'prep';
+      spIsHeic_(f).then(function(isH) {
+        if (spState_ !== st || st.pending.indexOf(p) < 0) return;
+        if (isH) { spConvertPending_(st, p); return; }
+        p.state = 'wait'; spRenderDone_(); spPump_();
+      });
     }
   });
   st.warned = false; spAskClear_();
-  spRenderPending_();
+  spRenderDone_();
+  spPump_();
 }
-function spClearPending_() {
-  if (!spState_ || spState_.busy) return;
-  spState_.pending.forEach(function(p) { try { URL.revokeObjectURL(p.url); } catch (e) {} });
-  spState_.pending = []; spAskClear_(); spRenderPending_();
-}
-function spRenderPending_() {
-  const st = spState_; if (!st) return;
-  const box = document.getElementById('sp_stage'), wrap = document.getElementById('sp_stageWrap');
-  if (!box) return;
-  wrap.hidden = st.pending.length === 0;
-  document.getElementById('sp_stN').textContent = st.pending.length ? '· ' + st.pending.length + '장' : '';
-  document.getElementById('sp_go').disabled = st.busy || st.pending.some(function(x) { return x.state === 'prep'; });   // ★ v95: 변환 중에는 추가를 막는다
-  document.getElementById('sp_clear').disabled = st.busy;
-  box.innerHTML = '';
-  st.pending.forEach(function(p, i) {
-    const d = document.createElement('div'); d.className = 'sp-it'; d.dataset.id = p.id;
-    const ph = p.state === 'prep' ? '<div class="sp-ph">변환 중…</div>' : (p.state === 'bad' ? '<div class="sp-ph err">읽을 수 없는 사진</div>' : '');
-    d.innerHTML = '<span class="sp-no">' + (st.done.length + i + 1) + '</span>' +
-      (p.state === 'up' ? '<span class="sp-st">추가 중</span>' : p.state === 'err' ? '<span class="sp-st err">실패</span>' : p.state === 'prep' ? '<span class="sp-st">변환 중</span>' : p.state === 'bad' ? '<span class="sp-st err">읽기 실패</span>' : '') +
-      (ph || '<img alt="추가할 사진 ' + (i + 1) + '">') + '<button type="button" class="sp-x">삭제</button>';
-    const im = d.querySelector('img');
-    if (im) { im.onerror = function() { spOnPreviewFail_(st, p); }; im.src = p.url; }
-    const x = d.querySelector('.sp-x'); x.disabled = st.busy;
-    x.onclick = function() { try { URL.revokeObjectURL(p.url); } catch (e) {} st.pending = st.pending.filter(function(y) { return y !== p; }); spRenderPending_(); };
-    box.appendChild(d);
-  });
-}
+function spRenderPending_() { spRenderDone_(); }   // ★ v96: 처리 중인 사진도 '추가한 사진' 한 줄에 같이 그린다
 /* ★ v87: 학교는 올려서 완료된 사진 1장 이상이 필수(지원금 인정 기준). 불러오기 전에는 배지를 비워 둔다 */
 function spUpdateReq_() {
   const st = spState_, el = document.getElementById('sp_req'); if (!el) return;
@@ -5556,13 +5530,21 @@ function spRenderDone_() {
   const st = spState_; if (!st) return;
   const box = document.getElementById('sp_done'); if (!box) return;
   try { spUpdateReq_(); } catch (e) {}   // ★ v87
-  document.getElementById('sp_doneN').textContent = st.done.length ? '· ' + st.done.length + '장' : '';
-  if (!st.done.length) { box.innerHTML = '<div class="sp-empty">추가한 사진이 없습니다.</div>'; return; }
+  const nPend = st.pending.length;
+  const nWork = st.pending.filter(function(x) { return x.state === 'prep' || x.state === 'wait' || x.state === 'up'; }).length, nFix = nPend - nWork;
+  document.getElementById('sp_doneN').textContent = (st.done.length ? '· ' + st.done.length + '장' : '') + (nWork ? ' (+' + nWork + ' 올리는 중)' : '') + (nFix ? ' (확인 필요 ' + nFix + '장)' : '');
+  if (!st.done.length && !nPend) { if (st.loaded) box.innerHTML = '<div class="sp-empty">아직 추가한 사진이 없습니다. 「사진 선택」을 누르면 바로 올라갑니다.</div>'; return; }
   box.innerHTML = '';
   st.done.forEach(function(p, i) {
     const d = document.createElement('div'); d.className = 'sp-it'; d.dataset.id = p.id;
-    d.innerHTML = '<span class="sp-no">' + (i + 1) + '</span><img alt="동선 ' + (i + 1) + '번 사진"><button type="button" class="sp-x">삭제</button>';
+    d.innerHTML = '<span class="sp-no">' + (i + 1) + '</span><img alt="동선 ' + (i + 1) + '번 사진">' +
+      '<div class="sp-mv"><button type="button" class="sp-mvl" aria-label="동선 ' + (i + 1) + '번을 앞으로">◀</button><button type="button" class="sp-mvr" aria-label="동선 ' + (i + 1) + '번을 뒤로">▶</button></div>' +
+      '<button type="button" class="sp-x">삭제</button>';
     if (p.thumb) d.querySelector('img').src = p.thumb;
+    const l = d.querySelector('.sp-mvl'), r = d.querySelector('.sp-mvr');
+    l.disabled = i === 0; r.disabled = i === st.done.length - 1;
+    l.onclick = function() { spMove_(i, -1); };
+    r.onclick = function() { spMove_(i, 1); };
     const x = d.querySelector('.sp-x');
     x.onclick = function() {
       if (!x.classList.contains('ask')) {
@@ -5574,6 +5556,29 @@ function spRenderDone_() {
     };
     box.appendChild(d);
   });
+  st.pending.forEach(function(p, j) {   // 올리는 중·올리지 못한·읽을 수 없는 사진: 맨 뒤에 같이 보인다(끌 수 없음)
+    const d = document.createElement('div'); d.className = 'sp-it sp-lock'; d.dataset.id = p.id;
+    const ph = p.state === 'prep' ? '<div class="sp-ph">변환 중…</div>' : (p.state === 'bad' ? '<div class="sp-ph err">읽을 수 없는 사진</div>' : (p.noPreview || !p.url ? '<div class="sp-ph">미리보기 없음</div>' : ''));
+    const badge = p.state === 'up' ? '<span class="sp-st">올리는 중</span>' : p.state === 'wait' ? '<span class="sp-st">대기</span>' : p.state === 'prep' ? '<span class="sp-st">변환 중</span>' :
+                  p.state === 'err' ? '<span class="sp-st err">올리기 실패</span>' : '<span class="sp-st err">읽기 실패</span>';
+    d.innerHTML = '<span class="sp-no">' + (st.done.length + j + 1) + '</span>' + badge + (ph || '<img alt="올리는 중인 사진 ' + (j + 1) + '">') + '<button type="button" class="sp-x"></button>';
+    const im = d.querySelector('img');
+    if (im) { im.onerror = function() { p.noPreview = true; spRenderDone_(); }; im.src = p.url; }
+    const x = d.querySelector('.sp-x');
+    if (p.state === 'err') { x.textContent = '다시 시도'; x.onclick = function() { p.state = 'wait'; spRenderDone_(); spPump_(); }; }
+    else if (p.state === 'bad') { x.textContent = '삭제'; x.onclick = function() { try { if (p.url) URL.revokeObjectURL(p.url); } catch (e) {} st.pending = st.pending.filter(function(y) { return y !== p; }); spRenderDone_(); spIdle_(st); }; }
+    else { x.textContent = p.state === 'prep' ? '변환 중…' : '올리는 중…'; x.disabled = true; }
+    box.appendChild(d);
+  });
+}
+// 추가한 사진의 순서를 한 칸 옮기고 바로 저장한다(끌어서 바꾼 것과 같은 저장 경로)
+function spMove_(i, dir) {
+  const st = spState_; if (!st) return;
+  const j = i + dir;
+  if (j < 0 || j >= st.done.length) return;
+  const a = st.done[i]; st.done[i] = st.done[j]; st.done[j] = a;
+  spRenderDone_();
+  spSaveOrder_();
 }
 
 /* 드래그 정렬 — 이동·놓기는 document 에서 받는다(끄는 도중 DOM 순서를 바꾸면 요소의 포인터 캡처가 풀리므로).
@@ -5584,7 +5589,7 @@ function spSortable_(box, onDone) {
   box.addEventListener('dragstart', function(e) { e.preventDefault(); });
   box.addEventListener('pointerdown', function(e) {
     const it = e.target.closest('.sp-it');
-    if (!it || !box.contains(it) || e.target.closest('button')) return;
+    if (!it || !box.contains(it) || e.target.closest('button') || it.classList.contains('sp-lock')) return;   // ★ v96: 처리 중 사진은 끌 수 없다
     const sx = e.clientX, sy = e.clientY, touch = e.pointerType === 'touch', pid = e.pointerId;
     let started = false, timer = null;
     function start() { started = true; act = it; it.classList.add('drag'); document.body.style.cursor = 'grabbing'; }
@@ -5641,34 +5646,46 @@ function spToB64_(img, edge, q) {
   return c.toDataURL('image/jpeg', q).split(',')[1] || '';
 }
 
-function spUploadAll_() {
-  const st = spState_; if (!st || st.busy || !st.pending.length) return;
-  if (st.pending.some(function(x) { return x.state === 'prep'; })) { st.afterUpload = null; spMsg_('사진을 변환하는 중입니다. 잠시 후 다시 눌러주세요.', 'warn'); return; }   // ★ v95
-  if (!st.pending.some(function(x) { return x.state === 'wait'; })) { st.afterUpload = null; spMsg_('추가할 수 있는 사진이 없습니다. 읽을 수 없는 사진은 삭제하고 다시 선택해주세요.', 'err'); return; }
-  st.busy = true; st.warned = false; st.upFail = 0; spTouchSaved_(); spAskClear_(); spRenderPending_();
-  let ok = 0, fail = 0;
+// ★ v96: 대기 중인 사진을 순서대로 한 장씩 올린다. 이미 올리는 중이면 아무것도 하지 않는다(끝나면 스스로 이어서 확인).
+function spPump_() {
+  const st = spState_; if (!st || st.busy) return;
+  if (!st.pending.some(function(x) { return x.state === 'wait'; })) return;
+  st.busy = true; st.warned = false; st.upFail = 0; st.batchOk = 0; st.batchFail = 0; spTouchSaved_(); spAskClear_();
   function next() {
     if (spState_ !== st) return;
     const p = st.pending.find(function(x) { return x.state === 'wait'; });
     if (!p) return finish();
-    p.state = 'up'; spRenderPending_(); spMsg_('추가 중… (' + (ok + 1) + '/' + (ok + st.pending.filter(function(x) { return x.state !== 'err'; }).length) + ')');
-    spUploadOne_(p).then(function() { ok++; st.pending = st.pending.filter(function(x) { return x !== p; }); try { URL.revokeObjectURL(p.url); } catch (e) {} spRenderPending_(); spRenderDone_(); next(); },
-      function(e) { fail++; p.state = 'err'; spRenderPending_(); spStopOnErr_(e, p, next, function() { finish(); }); });
-  }
-  function spStopOnErr_(e, p, cont, stop) {
-    if (e && (e.message === 'INVALID' || e.message === 'NO_LOGIN' || e.message === 'RATE_LIMITED')) { stop(); return; }
-    // 실패한 한 장이 나머지를 막지 않게: 실패 표시만 하고 다음 장으로. 남은 게 없으면 끝
-    const rest = st.pending.filter(function(x) { return x.state === 'wait'; });
-    if (rest.length) { cont(); } else { stop(); }
+    p.state = 'up'; spRenderDone_(); spMsg_('사진을 올리는 중… (' + (st.batchOk + 1) + '번째)');
+    spUploadOne_(p).then(function() {
+      st.batchOk++;
+      st.pending = st.pending.filter(function(x) { return x !== p; });
+      try { if (p.url) URL.revokeObjectURL(p.url); } catch (e) {}
+      spRenderDone_(); next();
+    }, function(e) {
+      if (e && e.message === 'IMG' && !p.converted) {   // 읽지 못했다 → 이름이 JPG 인 HEIC 일 수 있어 한 번 더 본다
+        spIsHeic_(p.file).then(function(isH) {
+          if (spState_ !== st || st.pending.indexOf(p) < 0) return;
+          if (isH) { spConvertPending_(st, p); return; }
+          p.state = 'bad'; p.why = 'READ'; spMsg_(SP_WHY_.READ, 'err'); spRenderDone_(); spIdle_(st);
+        });
+        next(); return;
+      }
+      st.batchFail++; p.state = p.why === 'READ' ? 'bad' : 'err';
+      if (e && (e.message === 'INVALID' || e.message === 'NO_LOGIN' || e.message === 'RATE_LIMITED')) {   // 더 시도해도 같다 → 남은 사진도 '다시 시도'로 두고 멈춘다
+        st.pending.forEach(function(x) { if (x.state === 'wait') x.state = 'err'; });
+        spRenderDone_(); finish(); return;
+      }
+      spRenderDone_(); next();
+    });
   }
   function finish() {
     st.busy = false;
-    st.pending.forEach(function(x) { if (x.state === 'err') x.state = 'wait'; });
-    spRenderPending_();
-    if (fail) spMsg_(ok + '장 추가했습니다. ' + st.pending.length + '장은 추가하지 못했습니다. 다시 추가를 눌러주세요.', 'err');
-    else spMsg_(ok + '장 추가했습니다.');
-    st.upFail = fail;
-    spIdle_(st);
+    const nBad = st.pending.filter(function(x) { return x.state === 'bad'; }).length;
+    if (st.batchFail) spMsg_(st.batchFail + '장을 올리지 못했습니다. 사진 아래 「다시 시도」를 눌러주세요.', 'err');
+    else if (st.batchOk && !nBad) spMsg_(st.batchOk + '장 추가했습니다. 순서는 ◀ ▶ 로 바꿀 수 있습니다.');
+    st.upFail = st.batchFail;
+    spRenderDone_(); spIdle_(st);
+    spPump_();   // 그 사이 새로 대기가 된 사진(변환 끝)이 있으면 이어서
   }
   next();
 }
@@ -5734,18 +5751,18 @@ function spDeleteDone_(p) {
 function spAskClear_() { const a = document.getElementById('sp_ask'); if (a) a.innerHTML = ''; }
 const SP_WAIT_LABEL_ = '사진 반영 후 저장…';
 /* 사진 작업(추가·삭제·순서 저장)이 하나라도 진행 중인가. 저장은 이게 모두 끝난 뒤에만 한다 */
-function spBusy_() { const st = spState_; return !!(st && (st.busy || st.ops > 0 || st.reorderPending)); }
+function spBusy_() { const st = spState_; return !!(st && (st.busy || st.ops > 0 || st.reorderPending || st.pending.some(function(x) { return x.state === 'prep' || x.state === 'wait' || x.state === 'up'; }))); }
 function spTouchSaved_() { const sb = document.getElementById('saveVisitBtn'); if (sb && sb.textContent === '✓ 저장됨') sb.textContent = '저장'; }
 function spOpStart_() { const st = spState_; if (!st) return; st.ops = (st.ops || 0) + 1; spTouchSaved_(); }
 function spOpEnd_(st, failed) { st.ops = Math.max(0, (st.ops || 1) - 1); if (failed) st.opFail = true; spIdle_(st); }
 /* 모두 끝났고 저장이 대기 중이면: 하나라도 실패했으면 저장하지 않고 알린다, 아니면 저장 */
 function spIdle_(st) {
   if (spState_ !== st || !st.afterUpload) return;
-  if (st.busy || st.ops > 0 || st.reorderPending) return;
+  if (st.busy || st.ops > 0 || st.reorderPending || st.pending.some(function(x) { return x.state === 'prep' || x.state === 'wait' || x.state === 'up'; })) return;
   const f = st.afterUpload; st.afterUpload = null;
   const sb = document.getElementById('saveVisitBtn');
   if (sb && sb.textContent === SP_WAIT_LABEL_) { sb.disabled = false; sb.textContent = '저장'; }
-  const bad = st.opFail || (st.upFail && st.pending.length);
+  const bad = st.opFail || (st.upFail && st.pending.some(function(x) { return x.state === 'err'; }));
   st.opFail = false; st.upFail = 0;
   if (bad) spMsg_('사진 변경을 끝내지 못해 저장하지 않았습니다. 사진을 확인한 뒤 다시 저장해주세요.', 'err');
   else f();
@@ -5764,18 +5781,21 @@ function spGuardSave_(doSave) {
     st.afterUpload = doSave;
     const sb = document.getElementById('saveVisitBtn');
     if (sb) { sb.disabled = true; sb.textContent = SP_WAIT_LABEL_; }
-    spMsg_('사진 변경을 모두 마친 뒤 자동으로 저장합니다.', 'warn');
+    spMsg_('사진 처리를 모두 마친 뒤 자동으로 저장합니다.', 'warn');
     return true;
   }
-  const n = st.pending.filter(function(x) { return x.state !== 'bad'; }).length;   // ★ v95
+  const n = st.pending.filter(function(x) { return x.state === 'err'; }).length;   // ★ v96: 올리지 못한 사진(읽을 수 없는 사진은 어차피 올라가지 않으므로 세지 않는다)
   if (!n || st.warned) return false;
   st.warned = true;
   const a = document.getElementById('sp_ask');
-  a.innerHTML = '<div class="sp-ask">아직 추가하지 않은 사진이 ' + n + '장 있습니다. 이대로 저장하면 이 사진은 추가되지 않습니다.' +
-    '<div class="sp-btns"><button type="button" class="sp-btn main" id="sp_askUp">사진 추가하고 저장</button><button type="button" class="sp-btn" id="sp_askSkip">사진 삭제하고 저장</button></div></div>';
-  document.getElementById('sp_askUp').onclick = function() { st.afterUpload = doSave; spUploadAll_(); };
+  a.innerHTML = '<div class="sp-ask">올리지 못한 사진이 ' + n + '장 있습니다. 이대로 저장하면 이 사진은 올라가지 않습니다.' +
+    '<div class="sp-btns"><button type="button" class="sp-btn main" id="sp_askUp">다시 올리고 저장</button><button type="button" class="sp-btn" id="sp_askSkip">그대로 저장</button></div></div>';
+  document.getElementById('sp_askUp').onclick = function() {
+    st.pending.forEach(function(x) { if (x.state === 'err') x.state = 'wait'; });
+    st.afterUpload = doSave; spAskClear_(); spRenderDone_(); spPump_();
+  };
   document.getElementById('sp_askSkip').onclick = function() { st.warned = true; spAskClear_(); doSave(); };
-  showNsToast('아직 추가하지 않은 사진이 ' + n + '장 있습니다. 위 안내에서 고른 뒤 다시 저장해주세요.', 3500);   // ★ v86: 저장이 막힌 이유를 바로 보이게
+  showNsToast('올리지 못한 사진이 ' + n + '장 있습니다. 위 안내에서 고른 뒤 다시 저장해주세요.', 3500);
   a.scrollIntoView({ block: 'center', behavior: 'smooth' });
   return true;
 }
@@ -5798,7 +5818,7 @@ function bindVisitForm(store) {
     wasteSelect.addEventListener('change', function() {
       if (spState_ && (spBusy_() || spState_.pending.length)) {   // 사진 작업 중이거나 추가하지 않은 사진이 있으면 종류를 못 바꾼다
         wasteSelect.value = wasteSelect._prevWaste;
-        showNsToast(spBusy_() ? '사진을 처리하는 중입니다. 끝난 뒤 바꿔주세요.' : '추가하지 않은 사진이 있습니다. 추가하거나 삭제한 뒤 폐기물 종류를 바꿔주세요.', 4000);
+        showNsToast(spBusy_() ? '사진을 처리하는 중입니다. 끝난 뒤 바꿔주세요.' : '올리지 못한 사진이 있습니다. 다시 시도하거나 삭제한 뒤 폐기물 종류를 바꿔주세요.', 4000);
         return;
       }
       wasteSelect._prevWaste = wasteSelect.value;
