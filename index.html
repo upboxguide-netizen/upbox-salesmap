@@ -1143,7 +1143,7 @@ const ADMIN_CONTRACT_RADIUS_KM = 10;
 const ADMIN_CONTRACT_MAX_PINS = 500;
 /* ★ v70 상수 — ⚠️ 전부 여기(스크립트 위쪽)에 둔다. 아래로 내리면 TDZ 로 스크립트 전체가 죽을 수 있다(2026-09-28 백지 사고).
    APP_VERSION 은 화면 표시·콘솔 확인용이다. 공지 팝업(notices/*.version)은 서버 값이라 여기와 무관하다. */
-const APP_VERSION = 'v99';   // ★ v99
+const APP_VERSION = 'v100';   // ★ v100
 /* ★ v73: 오늘 갈 곳 — plans/<내 키>/<YYYYMMDD KST>/<업장키>. ★ v75: 읽기는 질의 한 번(orderByKey · limitToLast). ⚠️ 상수·상태는 여기(TDZ). */
 const PLAN_ROOT_ = 'plans';
 const PLAN_TIMEOUT_MS_ = 15000;              // 갈 곳 읽기/쓰기 응답 상한(저장과 같은 15초)
@@ -5143,7 +5143,7 @@ function buildVisitForm() {
         '<div id="grp_vinyl"><label for="v_vinyl"><span style="color:#E53935;">*</span> 비닐 사용여부</label>' +
         '<select id="v_vinyl"><option value="">선택</option><option value="사용">사용</option><option value="미사용">미사용</option><option value="지자체">지자체</option><option value="처리기">처리기</option></select></div>' +
         '<div id="grp_drum"><label for="v_drum">드럼통 여부</label>' +
-        '<select id="v_drum"><option value="">선택</option><option value="있음">있음</option><option value="없음">없음</option></select></div>' +
+        '<select id="v_drum"><option value="">선택</option><option value="사용">사용</option><option value="미사용">미사용</option></select></div>' +
       '</div>' +
       '<label for="v_truck"><span style="color:#E53935;">*</span> 5톤 차량 진입 가능여부</label>' +
       '<select id="v_truck"><option value="">선택</option><option value="가능">가능</option><option value="불가능">불가능</option></select>' +
