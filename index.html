@@ -1143,7 +1143,7 @@ const ADMIN_CONTRACT_RADIUS_KM = 10;
 const ADMIN_CONTRACT_MAX_PINS = 500;
 /* ★ v70 상수 — ⚠️ 전부 여기(스크립트 위쪽)에 둔다. 아래로 내리면 TDZ 로 스크립트 전체가 죽을 수 있다(2026-09-28 백지 사고).
    APP_VERSION 은 화면 표시·콘솔 확인용이다. 공지 팝업(notices/*.version)은 서버 값이라 여기와 무관하다. */
-const APP_VERSION = 'v100';   // ★ v100
+const APP_VERSION = 'v101';   // ★ v101
 /* ★ v73: 오늘 갈 곳 — plans/<내 키>/<YYYYMMDD KST>/<업장키>. ★ v75: 읽기는 질의 한 번(orderByKey · limitToLast). ⚠️ 상수·상태는 여기(TDZ). */
 const PLAN_ROOT_ = 'plans';
 const PLAN_TIMEOUT_MS_ = 15000;              // 갈 곳 읽기/쓰기 응답 상한(저장과 같은 15초)
@@ -6203,10 +6203,10 @@ function maybeToastRecent_() {
   showNsToast(PLAN_RECENT_TOAST_, 4000);
   return true;
 }
-// 앱으로 돌아올 때 날짜가 바뀌었으면 다시 읽는다(자정 넘김)
+// ★ v101: 앱으로 돌아올 때마다 다시 읽는다(다른 기기에서 담은 곳 반영 · 자정 넘김). 겹친 호출은 loadPlans_ 가 하나로 합친다.
 function checkPlanDate_() {
-  if (!planEnabled_() || !_plan.loaded) return;
-  if (_plan.date !== planTodayKey_()) loadPlans_();
+  if (!planEnabled_() || !_plan.loaded || document.hidden) return;
+  loadPlans_();
 }
 async function ensurePlanToday_() {
   if (!_plan.loaded || _plan.date !== planTodayKey_()) await loadPlans_();
@@ -6481,7 +6481,7 @@ function openPlanListPanel_() {
   refreshMarkersForKeys_([prevKey].concat(prevHighlight ? Array.from(prevHighlight).slice(0, 1) : []));
   document.getElementById('storePanel').classList.add('open');
   renderPlanList_();
-  if (!_plan.loaded || _plan.date !== planTodayKey_()) loadPlans_();
+  loadPlans_();   // ★ v101: 목록을 열 때마다 최신으로(받으면 열린 목록을 다시 그린다)
 }
 function renderPlanList_() {
   const content = document.getElementById('panelContent');
