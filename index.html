@@ -1143,7 +1143,7 @@ const ADMIN_CONTRACT_RADIUS_KM = 10;
 const ADMIN_CONTRACT_MAX_PINS = 500;
 /* ★ v70 상수 — ⚠️ 전부 여기(스크립트 위쪽)에 둔다. 아래로 내리면 TDZ 로 스크립트 전체가 죽을 수 있다(2026-09-28 백지 사고).
    APP_VERSION 은 화면 표시·콘솔 확인용이다. 공지 팝업(notices/*.version)은 서버 값이라 여기와 무관하다. */
-const APP_VERSION = 'v101';   // ★ v101
+const APP_VERSION = 'v102';   // ★ v102
 /* ★ v73: 오늘 갈 곳 — plans/<내 키>/<YYYYMMDD KST>/<업장키>. ★ v75: 읽기는 질의 한 번(orderByKey · limitToLast). ⚠️ 상수·상태는 여기(TDZ). */
 const PLAN_ROOT_ = 'plans';
 const PLAN_TIMEOUT_MS_ = 15000;              // 갈 곳 읽기/쓰기 응답 상한(저장과 같은 15초)
@@ -6973,7 +6973,29 @@ async function searchStores(q) {
   candidates.sort(bySortKey);
   candidates = removeContractDuplicatesForSearch(candidates.slice(0, SEARCH_DEDUP_TOP_N));
   candidates.sort(bySortKey);
-  renderSearchResults(candidates.slice(0, SEARCH_MAX_RESULTS));
+  const shown = await filterSchoolAssigned_(candidates, SEARCH_MAX_RESULTS);
+  if (mySeq !== _searchSeq) return;
+  renderSearchResults(shown);
+}
+/* ★ v102: 27년 학교영업 배정 학교는 배정 파트너에게만 검색 노출(지도 isVisibleForProject 와 같은 결과).
+   search_index 엔 배정 정보가 없어 보여줄 후보만 stores_light/<k>/projects 를 읽는다. 읽기 실패 시엔 그대로 보여준다. */
+const SCHOOL_PROJECT_NAME_ = '27년 학교영업';
+async function isHiddenSchool_(key) {
+  try {
+    const snap = await withTimeout_(db.ref('stores_light/' + key + '/projects').once('value'), 5000, '배정 확인');
+    const codes = String((snap.val() || {})[SCHOOL_PROJECT_NAME_] || '').split(';').map(function(s) { return s.trim(); }).filter(Boolean);
+    return codes.length > 0 && codes.indexOf(String(currentUser.key)) === -1;
+  } catch (e) { return false; }
+}
+async function filterSchoolAssigned_(list, limit) {
+  if (isAdminUser || isExternalUser || !currentUser || !currentUser.key) return list.slice(0, limit);
+  const out = [];
+  for (let i = 0; i < list.length && out.length < limit; i += limit) {
+    const part = list.slice(i, i + limit);
+    const hidden = await Promise.all(part.map(function(c) { return isHiddenSchool_(c._key); }));
+    part.forEach(function(c, j) { if (!hidden[j] && out.length < limit) out.push(c); });
+  }
+  return out;
 }
 function renderSearchResults(list) {
   const resultsEl = document.getElementById("searchResults");
