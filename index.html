@@ -1143,7 +1143,7 @@ const ADMIN_CONTRACT_RADIUS_KM = 10;
 const ADMIN_CONTRACT_MAX_PINS = 500;
 /* ★ v70 상수 — ⚠️ 전부 여기(스크립트 위쪽)에 둔다. 아래로 내리면 TDZ 로 스크립트 전체가 죽을 수 있다(2026-09-28 백지 사고).
    APP_VERSION 은 화면 표시·콘솔 확인용이다. 공지 팝업(notices/*.version)은 서버 값이라 여기와 무관하다. */
-const APP_VERSION = 'v102';   // ★ v102
+const APP_VERSION = 'v103';   // ★ v103
 /* ★ v73: 오늘 갈 곳 — plans/<내 키>/<YYYYMMDD KST>/<업장키>. ★ v75: 읽기는 질의 한 번(orderByKey · limitToLast). ⚠️ 상수·상태는 여기(TDZ). */
 const PLAN_ROOT_ = 'plans';
 const PLAN_TIMEOUT_MS_ = 15000;              // 갈 곳 읽기/쓰기 응답 상한(저장과 같은 15초)
@@ -2496,9 +2496,32 @@ async function loadOtherPartnerContactsLegacy_() {
   } catch(e) {}
 }
 // ★ 타파트너가 '영업중'인지 판정: 내가 미방문 + 타파트너 최근접촉이 1개월 이내 + 그 상태가 단순방문/유효리드
+/* ★ v103: 타파트너 신규등록(NEW_) 건은 내게 숨겨지므로, 같은 업장인 보이는 핀에 그 접촉을 반영한다.
+   키 연결만 저장하고 접촉 값은 읽을 때 고른다(visits_contacts 가 늦게 와도 맞게). */
+let _twinKeysByStore = {};
+function linkHiddenTwins_(list) {
+  const hidden = list.filter(function(s) { return !isVisibleForNewStoreOwner_(s); });
+  if (!hidden.length) return;
+  list.forEach(function(v) {
+    if (!isVisibleForNewStoreOwner_(v)) return;
+    hidden.forEach(function(h) {
+      if (h._key === v._key || !nsIsTwin_(h.name, Number(h.lat), Number(h.lng), v)) return;
+      const arr = _twinKeysByStore[v._key] || (_twinKeysByStore[v._key] = []);
+      if (arr.indexOf(h._key) === -1) { arr.push(h._key); _visitsRev++; }
+    });
+  });
+}
+function otherContactOf_(key) {
+  let best = otherPartnerLastContactMap[key];
+  (_twinKeysByStore[key] || []).forEach(function(k) {
+    const c = otherPartnerLastContactMap[k];
+    if (c && c.ts && (!best || !(best.ts >= c.ts))) best = c;
+  });
+  return best;
+}
 function isOtherPartnerActive(store) {
   if (isExternalUser) return false;
-  const info = otherPartnerLastContactMap[store._key];
+  const info = otherContactOf_(store._key);
   if (!info || !info.ts) return false;
   const days = otherActiveDaysFor_(info.status);   // ★ v68: 단순방문 30 / 유효리드 60
   if (!days) return false;                          // 그 외 상태는 애초에 표시 안 함
@@ -2898,6 +2921,7 @@ async function loadStoresInView(opts) {
     });
     list = list.filter(s => isVisibleForProject(s, currentUser.key));
     // ★ v52: 신규업장추가로 등록된 업장은 등록 파트너에게만 노출 (관리자는 전체 노출)
+    linkHiddenTwins_(list);   // ★ v103: 거르기 전에 연결
     list = list.filter(s => isVisibleForNewStoreOwner_(s));
     list = removeContractDuplicates(list);
     /* ★ v76: 기계약은 지도 화면 가운데에서 CONTRACT_RADIUS_KM 안만. 위치 권한과 무관하게 항상 건다.
@@ -3567,7 +3591,7 @@ function partnerStatusText_(shown) {
    줄 안 작은 칩(글자 + 테두리, 색만으로 구분하지 않음). 보호 일수·남은 날은 title 과 화면낭독기 글자로. */
 function otherActiveRowInfo_(store, status) {
   if (!store || !store._key || status !== 'none' || !isOtherPartnerActive(store)) return null;
-  const info = otherPartnerLastContactMap[store._key] || {};
+  const info = otherContactOf_(store._key) || {};
   const days = otherActiveDaysFor_(info.status);
   const left = Math.max(0, Math.ceil((Number(info.ts) + days * 86400000 - Date.now()) / 86400000));
   return { label: getStatusLabel(info.status), days: days, left: left };
@@ -4313,7 +4337,7 @@ async function openPanel(store, opts) {
     }
   }
   // ★ v51.7: 외주는 타파트너 접촉일 숨김 / 구조 변경: otherInfo = {ts, status}
-  const otherInfo = otherPartnerLastContactMap[store._key];
+  const otherInfo = otherContactOf_(store._key);
   let otherContactHtml = '';
   if (!isExternalUser && otherInfo && otherInfo.ts) {
     const activeTag = isOtherPartnerActive(store) ? ' <span class="other-active-tag">타파트너영업중</span>' : '';
@@ -7091,6 +7115,7 @@ function closeNewStoreModal() {
   resetNewStoreForm();
 }
 function resetNewStoreForm() {
+  nsClearDupWarn_();
   document.getElementById('nsSearchInput').value = '';
   document.getElementById('nsSearchResults').classList.remove('open');
   document.getElementById('nsSearchResults').innerHTML = '';
@@ -7364,6 +7389,81 @@ function selectOutcome(btn) {
   _nsSelectedOutcome = btn.dataset.outcome;
   applyFailReasonUI_('ns_');   // ★ v60
 }
+/* ★ v103: 신규등록 전 타파트너 영업중 확인.
+   같은 업장 = 기계약 쌍둥이 규칙(8m·유사도 0.5 또는 40m·유사도 0.9·3자 이상), 영업중 = 핀 표시와 같은 보호기간. */
+let _nsDupAck = '';   // 경고를 본 '업장명|주소'. 같은 값으로 다시 누르면 등록한다.
+function nsIsTwin_(name, lat, lng, s) {
+  if (!s || !isFinite(Number(s.lat)) || !isFinite(Number(s.lng))) return false;
+  const distM = haversine(lat, lng, Number(s.lat), Number(s.lng)) * 1000;
+  if (distM > CONTRACT_TWIN_RADIUS_M) return false;
+  const sim = nameSimilarity(name, s.name);
+  if (distM <= DUPLICATE_RADIUS_M && sim >= 0.5) return true;
+  return sim >= CONTRACT_TWIN_MIN_SIM &&
+    Math.min(normalizeText(name).length, normalizeText(s.name).length) >= CONTRACT_TWIN_MIN_NAME_LEN;
+}
+function nsGeocode_(address) {
+  return new Promise(function(resolve) {
+    try {
+      new kakao.maps.services.Geocoder().addressSearch(address, function(r, status) {
+        resolve(status === kakao.maps.services.Status.OK && r[0] ? { lat: Number(r[0].y), lng: Number(r[0].x) } : null);
+      });
+    } catch (e) { resolve(null); }
+  });
+}
+async function findOtherPartnerActiveNear_(name, lat, lng) {
+  const d = 0.0006;   // 약 66m. 거리 판정은 nsIsTwin_ 이 다시 한다
+  const snap = await db.ref('stores_light').orderByChild('lat').startAt(lat - d).endAt(lat + d).once('value');
+  const raw = snap.val() || {};
+  const keys = Object.keys(raw).filter(function(k) { return nsIsTwin_(name, lat, lng, raw[k]); });
+  let best = null;
+  for (let i = 0; i < keys.length; i++) {
+    const node = (await db.ref('visits_contacts/' + keys[i]).once('value')).val();
+    if (!node) continue;
+    const info = buildOtherContactsFromIndex_({ k: node }, currentUser.key).k;
+    if (!info) continue;
+    const days = otherActiveDaysFor_(info.status);
+    if (!days || Date.now() - info.ts > days * 24 * 60 * 60 * 1000) continue;
+    if (!best || best.ts < info.ts) best = info;
+  }
+  return best;
+}
+function nsClearDupWarn_() {
+  _nsDupAck = '';
+  const el = document.getElementById('nsDupWarn');
+  if (el) el.remove();
+}
+function nsShowDupWarn_(info) {
+  let el = document.getElementById('nsDupWarn');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'nsDupWarn';
+    el.setAttribute('role', 'alert');
+    el.style.cssText = 'margin:0 16px 8px;padding:10px 12px;border:1.5px dashed #00897B;border-radius:8px;background:#E0F2F1;color:#00574B;font-size:13px;line-height:1.5;';
+    const row = document.getElementById('nsSubmitBtn').parentNode;
+    row.parentNode.insertBefore(el, row);
+  }
+  const d = new Date(info.ts);
+  el.textContent = '타파트너영업중인 업장입니다 (' + (d.getMonth() + 1) + '/' + d.getDate() + ' ' +
+    (info.status === 'lead' ? '유효리드' : '단순방문') + '). 중복영업인지 확인해주세요. 그래도 등록하려면 한 번 더 눌러주세요.';
+}
+/* true = 등록 중단(경고를 띄움) */
+async function nsBlockedByDupWarn_(name, address, lat, lng) {
+  const sig = name + '|' + address;
+  if (isExternalUser || _nsDupAck === sig) return false;
+  try {
+    let pos = (lat !== '' && lng !== '') ? { lat: Number(lat), lng: Number(lng) } : null;
+    if (!pos) pos = await withTimeout_(nsGeocode_(address), 4000, '주소 좌표');
+    if (!pos) return false;
+    const info = await withTimeout_(findOtherPartnerActiveNear_(name, pos.lat, pos.lng), 5000, '타파트너 확인');
+    if (!info) return false;
+    _nsDupAck = sig;
+    nsShowDupWarn_(info);
+    return true;
+  } catch (e) {
+    console.warn('[신규등록] 타파트너 확인 실패, 등록 진행', e);
+    return false;
+  }
+}
 async function submitNewStore() {
   const storeName = document.getElementById('nsStoreName').value.trim();
   const address = document.getElementById('nsAddress').value.trim();
@@ -7418,7 +7518,14 @@ async function submitNewStore() {
                      ? document.getElementById('ns_failReasonEtc').value.trim() : ''
   };
   const btn = document.getElementById('nsSubmitBtn');
+  if (btn.disabled) return;
   btn.disabled = true;
+  btn.textContent = '확인 중...';
+  if (await nsBlockedByDupWarn_(storeName, address, lat, lng)) {
+    btn.disabled = false;
+    btn.textContent = '그래도 등록';
+    return;
+  }
   Object.assign(payload, nsCollectPayload_());   // 학교일 때만 수거시간 제약
   nsSetNavDisabled_(true);   // ★ v71: 등록 중엔 이전/취소 잠금
   /* ★ v68: 등록은 6~10초 걸리는데(대부분 지도용DB 59,000행 append) 그동안 피드백이
