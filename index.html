@@ -1143,7 +1143,7 @@ const ADMIN_CONTRACT_RADIUS_KM = 10;
 const ADMIN_CONTRACT_MAX_PINS = 500;
 /* ★ v70 상수 — ⚠️ 전부 여기(스크립트 위쪽)에 둔다. 아래로 내리면 TDZ 로 스크립트 전체가 죽을 수 있다(2026-09-28 백지 사고).
    APP_VERSION 은 화면 표시·콘솔 확인용이다. 공지 팝업(notices/*.version)은 서버 값이라 여기와 무관하다. */
-const APP_VERSION = 'v103';   // ★ v103
+const APP_VERSION = 'v104';   // ★ v104
 /* ★ v73: 오늘 갈 곳 — plans/<내 키>/<YYYYMMDD KST>/<업장키>. ★ v75: 읽기는 질의 한 번(orderByKey · limitToLast). ⚠️ 상수·상태는 여기(TDZ). */
 const PLAN_ROOT_ = 'plans';
 const PLAN_TIMEOUT_MS_ = 15000;              // 갈 곳 읽기/쓰기 응답 상한(저장과 같은 15초)
@@ -4010,14 +4010,14 @@ function effectiveVisitValues_(cur) {
    '유효값'은 effectiveVisitValues_() 가 정한다(연락처 형식 · 배출량 > 0 · 제안단가 ≥ 100 · 통갯수/비닐 규칙).
    필드 목록 상수(LEAD_V2_*)는 TDZ 를 피하려고 스크립트 위쪽 상수 블록에 있다. */
 function hasValue_(v) { return String(v == null ? '' : v).trim().length > 0; }
-function classifyVisitCurrent(cur) {
+function classifyVisitCurrent(cur, noLead) {   // ★ v104: noLead=true 면 3칸 유효리드 경로를 건너뛴다(학교 판정용)
   cur = cur || {};
   const outcome = String(cur.outcome || '').trim();
   if (outcome === '성사') return 'success';
   if (outcome === '실패') return 'fail';
   if (outcome === '폐업') return 'closedByMe';
   const eff = effectiveVisitValues_(cur);
-  if (LEAD_V2_LEAD_FIELDS.every(function(k) { return hasValue_(eff[k]); })) return 'lead';
+  if (!noLead && LEAD_V2_LEAD_FIELDS.every(function(k) { return hasValue_(eff[k]); })) return 'lead';
   if (LEAD_V2_VISIT_FIELDS.every(function(k) { return hasValue_(eff[k]); })) return 'visit';
   // 현재단가·주수거횟수·성사가능성은 검증 대상이 아니라 원값으로 본다(v57 과 같음)
   const src = Object.assign({}, cur, eff);
@@ -4071,8 +4071,8 @@ function updateLeadHint_() {
     const f = readVisitFormCurrent_();
     let h = leadHintFor_(f.cur, f.hidden);
     const sm = (typeof selectedStore !== 'undefined') ? schoolMissingReq_(selectedStore, f.cur, getVal('v_wasteType') || WASTE_TYPE_DEFAULT) : null;   // ★ v94: 학교는 필수값 충족 기준
-    if (sm && (h.status === 'none' || h.status === 'simpleContact' || h.status === 'visit')) {
-      h = sm.length ? { status: h.status, lines: ['유효리드까지: 필수값 ' + sm.slice(0, 4).join('·') + (sm.length > 4 ? ' 외 ' + (sm.length - 4) + '개' : '') + ' 남음'] }
+    if (sm && (h.status === 'none' || h.status === 'simpleContact' || h.status === 'visit' || h.status === 'lead')) {   // ★ v104: 학교는 3칸 lead 도 11칸 기준으로 다시 본다
+      h = sm.length ? { status: h.status === 'lead' ? classifyVisitCurrent(f.cur, true) : h.status, lines: ['유효리드까지: 필수값 ' + sm.slice(0, 4).join('·') + (sm.length > 4 ? ' 외 ' + (sm.length - 4) + '개' : '') + ' 남음'] }
                     : { status: 'lead', lines: ['유효리드 기준 충족 (학교 필수값 모두 입력)'] };
     }
     el.innerHTML = '<span class="lead-hint-now">지금: ' + escapeHtml(getStatusLabel(h.status)) + '</span>' +
@@ -4209,10 +4209,11 @@ function getVisitStatus(store) {
   if (isContractGrade(store.grade)) return "contract";
   const rec = myVisitedStoreData[store._key];
   if (!rec) return "none";
-  const st = classifyVisitCurrent(rec.current);
-  if (st === 'none' || st === 'simpleContact' || st === 'visit') {   // ★ v94: 성사·실패·폐업·유효리드는 그대로
-    const miss = schoolMissingReq_(store);
-    if (miss && !miss.length) return 'lead';
+  let st = classifyVisitCurrent(rec.current);
+  const miss = schoolMissingReq_(store);   // 학교가 아니면 null
+  if (miss && st !== 'success' && st !== 'fail' && st !== 'closedByMe') {   // ★ v104: 학교 유효리드 = 필수값 11칸(지급기준과 동일). 3칸 경로는 쓰지 않는다
+    if (!miss.length) return 'lead';
+    if (st === 'lead') st = classifyVisitCurrent(rec.current, true);
   }
   return st;
 }
