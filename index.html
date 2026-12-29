@@ -1143,7 +1143,7 @@ const ADMIN_CONTRACT_RADIUS_KM = 10;
 const ADMIN_CONTRACT_MAX_PINS = 500;
 /* ★ v70 상수 — ⚠️ 전부 여기(스크립트 위쪽)에 둔다. 아래로 내리면 TDZ 로 스크립트 전체가 죽을 수 있다(2026-09-28 백지 사고).
    APP_VERSION 은 화면 표시·콘솔 확인용이다. 공지 팝업(notices/*.version)은 서버 값이라 여기와 무관하다. */
-const APP_VERSION = 'v104';   // ★ v104
+const APP_VERSION = 'v105';   // ★ v105
 /* ★ v73: 오늘 갈 곳 — plans/<내 키>/<YYYYMMDD KST>/<업장키>. ★ v75: 읽기는 질의 한 번(orderByKey · limitToLast). ⚠️ 상수·상태는 여기(TDZ). */
 const PLAN_ROOT_ = 'plans';
 const PLAN_TIMEOUT_MS_ = 15000;              // 갈 곳 읽기/쓰기 응답 상한(저장과 같은 15초)
@@ -1402,7 +1402,7 @@ function computeCategoryFlags_(store, status) {
     lead:     status !== 'none' && status !== 'contract',
     contract: status === 'contract',
     schoolContract: status === 'contract' && String((store && store.name) || '').indexOf('학교') !== -1,   // ★ v94: 기계약 중 이름에 '학교'가 들어가면 전부
-    project:  amIAssignedToProject(store, currentUser.key)
+    project:  amIAssignedToProject(store, currentUser.key) || isSharedSchool_(store)   // ★ v105
   };
 }
 // 선택이 비어있으면(구분1 전부 해제) 무제한 통과 — 다른 조합필터 facet과 동일한 관례입니다.
@@ -1424,6 +1424,11 @@ function otherActiveDaysFor_(status) {
   return OTHER_ACTIVE_DAYS_BY_STATUS[status] || 0;   // 0 이면 표시 대상 아님
 }
 const DUPLICATE_RADIUS_M = 8;
+/* ★ v105: 충청권 학교 공동 노출. 지역을 늘리거나 끄려면 SHARED_SCHOOL_SIDO_ 만 고친다.
+   stores_light 엔 시도가 없어, 대략의 좌표 범위에 든 '남의 배정 학교'만 stores/<키> 를 읽어 시도를 확인한다. */
+const SHARED_SCHOOL_SIDO_ = /^\s*(대전|세종|충청남|충청북|충남|충북)/;
+const SHARED_SCHOOL_BOX_ = { latMin: 35.9, latMax: 37.3, lngMin: 125.9, lngMax: 128.7 };
+const _sharedSchoolMap = new Map();   // storeKey -> true/false (읽기 실패는 담지 않아 다음에 다시 확인)
 /* ★ v79: 기계약 쌍둥이 판정(넓은 규칙) — 같은 가게인데 좌표가 몇십 m 어긋나 8m 규칙을 빠져나가던 일반 업장을 숨긴다. ⚠️ 상수는 여기(TDZ). */
 const CONTRACT_TWIN_RADIUS_M = 40;        // 이 거리 안
 const CONTRACT_TWIN_MIN_SIM = 0.9;        // 이름유사도 이 값 이상(nameSimilarity)
@@ -2919,6 +2924,8 @@ async function loadStoresInView(opts) {
       // ★ 폐업이어도 내 방문기록이 있으면(상태 무관) 표시 — 기록 있는 폐업건은 살림
       return getVisitStatus(s) !== "none";
     });
+    await markSharedSchools_(list);            // ★ v105
+    if (seq !== _storesReqSeq) return;
     list = list.filter(s => isVisibleForProject(s, currentUser.key));
     // ★ v52: 신규업장추가로 등록된 업장은 등록 파트너에게만 노출 (관리자는 전체 노출)
     linkHiddenTwins_(list);   // ★ v103: 거르기 전에 연결
@@ -2954,8 +2961,32 @@ function buildProjectOnlyStores_() {
     return s;
   });
 }
+function isSharedSchool_(store) { return !!(store && _sharedSchoolMap.get(store._key)); }
+async function checkSharedSchool_(key) {
+  if (_sharedSchoolMap.has(key)) return _sharedSchoolMap.get(key);
+  try {
+    const snap = await withTimeout_(db.ref('stores/' + key).once('value'), 5000, '지역 확인');
+    const d = snap.val();
+    if (!d) return false;
+    const shared = SHARED_SCHOOL_SIDO_.test(String(d.sido || d.address || d.roadAddress || ''));
+    _sharedSchoolMap.set(key, shared);
+    return shared;
+  } catch (e) { console.warn('[학교 공동노출] 지역 확인 실패', key, e); return false; }
+}
+// 화면 업장 중 '남의 배정 학교 + 충청권 좌표 범위'만 확인한다
+async function markSharedSchools_(list) {
+  if (isExternalUser || !currentUser) return;
+  const b = SHARED_SCHOOL_BOX_;
+  const targets = list.filter(function(s) {
+    return s.projects && s.projects[SCHOOL_PROJECT_NAME_] && !_sharedSchoolMap.has(s._key) &&
+      s.lat >= b.latMin && s.lat <= b.latMax && s.lng >= b.lngMin && s.lng <= b.lngMax &&
+      !isVisibleForProject(s, currentUser.key);
+  });
+  await Promise.all(targets.map(function(s) { return checkSharedSchool_(s._key); }));
+}
 function isVisibleForProject(store, currentPartnerKey) {
   if (!store.projects) return true;
+  if (isSharedSchool_(store)) return true;   // ★ v105
   const keys = Object.keys(store.projects);
   if (keys.length === 0) return true;
   for (const projectName of keys) {
@@ -7009,7 +7040,8 @@ async function isHiddenSchool_(key) {
   try {
     const snap = await withTimeout_(db.ref('stores_light/' + key + '/projects').once('value'), 5000, '배정 확인');
     const codes = String((snap.val() || {})[SCHOOL_PROJECT_NAME_] || '').split(';').map(function(s) { return s.trim(); }).filter(Boolean);
-    return codes.length > 0 && codes.indexOf(String(currentUser.key)) === -1;
+    if (!codes.length || codes.indexOf(String(currentUser.key)) !== -1) return false;
+    return !(await checkSharedSchool_(key));   // ★ v105: 충청권 학교는 검색에도 노출
   } catch (e) { return false; }
 }
 async function filterSchoolAssigned_(list, limit) {
