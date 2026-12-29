@@ -1143,7 +1143,7 @@ const ADMIN_CONTRACT_RADIUS_KM = 10;
 const ADMIN_CONTRACT_MAX_PINS = 500;
 /* ★ v70 상수 — ⚠️ 전부 여기(스크립트 위쪽)에 둔다. 아래로 내리면 TDZ 로 스크립트 전체가 죽을 수 있다(2026-09-28 백지 사고).
    APP_VERSION 은 화면 표시·콘솔 확인용이다. 공지 팝업(notices/*.version)은 서버 값이라 여기와 무관하다. */
-const APP_VERSION = 'v106';   // ★ v106
+const APP_VERSION = 'v107';   // ★ v107
 /* ★ v73: 오늘 갈 곳 — plans/<내 키>/<YYYYMMDD KST>/<업장키>. ★ v75: 읽기는 질의 한 번(orderByKey · limitToLast). ⚠️ 상수·상태는 여기(TDZ). */
 const PLAN_ROOT_ = 'plans';
 const PLAN_TIMEOUT_MS_ = 15000;              // 갈 곳 읽기/쓰기 응답 상한(저장과 같은 15초)
@@ -1254,7 +1254,7 @@ function pickRepresentativeVisitRecord_(recordsByType) {
 // ★ v70: ADMIN_AGGREGATE(1MB+)·SEARCH_INDEX(16MB)는 localStorage 에서 뺐다 → IndexedDB(IDB_ADMIN_AGG_KEY / IDB_IDX_KEY).
 //   localStorage 한도(보통 5MB)를 넘겨 조용히 실패하거나, setCache 의 비상 정리 로직이 다른 캐시를 지웠다.
 const CACHE = {
-  OTHER_VISITS:    { key: 'cache_other_visits_v3',     ttlMs: 60 * 60 * 1000 },
+  OTHER_VISITS:    { key: 'cache_other_visits_v4',     ttlMs: 60 * 60 * 1000 },
   MY_PROJECTS:     { key: 'cache_my_projects_v3',      ttlMs: 30 * 24 * 60 * 60 * 1000 }
 };
 // ★ v70: IndexedDB 이름 — _idbOpen_() 보다 위에 있어야 한다(TDZ 방지로 위로 올림)
@@ -2470,8 +2470,11 @@ function buildOtherContactsFromIndex_(node, myKey) {
       if (!c) continue;
       const ts = Number(c.ts) || 0;
       if (!ts) continue;
+      const s = String(c.s || 'none');
       const prev = out[storeKey];
-      if (!prev || prev.ts < ts) out[storeKey] = { ts: ts, status: String(c.s || 'none') };
+      const q = Math.max((prev && prev.q) || 0, /^(success|fail|closedByMe|contract)$/.test(s) ? 0 : (Number(c.q) || 0));
+      if (!prev || prev.ts < ts) out[storeKey] = { ts: ts, status: s };
+      if (q) out[storeKey].q = q;
     }
   }
   return out;
@@ -2520,18 +2523,31 @@ function otherContactOf_(key) {
   let best = otherPartnerLastContactMap[key];
   (_twinKeysByStore[key] || []).forEach(function(k) {
     const c = otherPartnerLastContactMap[k];
-    if (c && c.ts && (!best || !(best.ts >= c.ts))) best = c;
+    if (c && c.ts) {
+      const q = Math.max((best && best.q) || 0, c.q || 0);
+      if (!best || !(best.ts >= c.ts)) best = c;
+      if (q && best.q !== q) best = { ts: best.ts, status: best.status, q: q };
+    }
+  });
+  return best;
+}
+const OTHER_QUOTE_ACTIVE_DAYS = 30;   // ★ v107: 파트너 직접 견적발송
+function otherActiveReason_(info) {
+  if (!info || !info.ts) return null;
+  const list = [];
+  const days = otherActiveDaysFor_(info.status);   // ★ v68: 단순방문 30 / 유효리드 60
+  if (days) list.push({ label: getStatusLabel(info.status), days: days, ts: Number(info.ts) });
+  if (info.q && !/^(success|fail|closedByMe|contract)$/.test(info.status)) list.push({ label: '견적발송', days: OTHER_QUOTE_ACTIVE_DAYS, ts: Number(info.q) });
+  let best = null;
+  list.forEach(function(r) {
+    r.until = r.ts + r.days * 86400000;
+    if (Date.now() <= r.until && (!best || r.until > best.until)) best = r;
   });
   return best;
 }
 function isOtherPartnerActive(store) {
   if (isExternalUser) return false;
-  const info = otherContactOf_(store._key);
-  if (!info || !info.ts) return false;
-  const days = otherActiveDaysFor_(info.status);   // ★ v68: 단순방문 30 / 유효리드 60
-  if (!days) return false;                          // 그 외 상태는 애초에 표시 안 함
-  if (Date.now() - info.ts > days * 24 * 60 * 60 * 1000) return false;
-  return true;
+  return !!otherActiveReason_(otherContactOf_(store._key));
 }
 // ★ v53: 폐기물 유형별 다중 기록 지원. myVisitedStoreData는 대표 기록(핀색상/칩카운트 등 기존 로직 호환용)
 /* ★ v81: 업장 패널을 열 때 이 업장의 내 기록을 서버에서 다시 읽는다(다른 기기에서 저장한 것 반영).
@@ -3622,10 +3638,8 @@ function partnerStatusText_(shown) {
    줄 안 작은 칩(글자 + 테두리, 색만으로 구분하지 않음). 보호 일수·남은 날은 title 과 화면낭독기 글자로. */
 function otherActiveRowInfo_(store, status) {
   if (!store || !store._key || status !== 'none' || !isOtherPartnerActive(store)) return null;
-  const info = otherContactOf_(store._key) || {};
-  const days = otherActiveDaysFor_(info.status);
-  const left = Math.max(0, Math.ceil((Number(info.ts) + days * 86400000 - Date.now()) / 86400000));
-  return { label: getStatusLabel(info.status), days: days, left: left };
+  const r = otherActiveReason_(otherContactOf_(store._key));
+  return { label: r.label, days: r.days, left: Math.max(0, Math.ceil((r.until - Date.now()) / 86400000)) };
 }
 function otherActiveRowTagHtml_(store, status) {
   const oi = otherActiveRowInfo_(store, status);
@@ -4374,10 +4388,10 @@ async function openPanel(store, opts) {
   if (!isExternalUser && otherInfo && otherInfo.ts) {
     const activeTag = isOtherPartnerActive(store) ? ' <span class="other-active-tag">타파트너영업중</span>' : '';
     // ★ v68: 보장기간이 코드에만 있어 팀이 모르고 있었다. 상태별 일수를 그대로 화면에 적는다.
-    const guardDays = otherActiveDaysFor_(otherInfo.status);
+    const guard = otherActiveReason_(otherInfo);
     const guardNote = isOtherPartnerActive(store)
       ? '<div style="font-size:12px;color:#00838F;margin-top:3px;">' +
-        getStatusLabel(otherInfo.status) + ' 건은 마지막 접촉 후 ' + guardDays +
+        guard.label + ' 건은 ' + (guard.label === '견적발송' ? formatDate(guard.ts) + ' 발송' : '마지막 접촉') + ' 후 ' + guard.days +
         '일간 타파트너 영업중으로 표시됩니다</div>'
       : '';
     otherContactHtml = '<div class="contact-info">타파트너 마지막접촉일자: ' + formatDate(otherInfo.ts) + activeTag + guardNote + '</div>';
