@@ -1143,7 +1143,7 @@ const ADMIN_CONTRACT_RADIUS_KM = 10;
 const ADMIN_CONTRACT_MAX_PINS = 500;
 /* ★ v70 상수 — ⚠️ 전부 여기(스크립트 위쪽)에 둔다. 아래로 내리면 TDZ 로 스크립트 전체가 죽을 수 있다(2026-09-28 백지 사고).
    APP_VERSION 은 화면 표시·콘솔 확인용이다. 공지 팝업(notices/*.version)은 서버 값이라 여기와 무관하다. */
-const APP_VERSION = 'v107';   // ★ v107
+const APP_VERSION = 'v108';   // ★ v108
 /* ★ v73: 오늘 갈 곳 — plans/<내 키>/<YYYYMMDD KST>/<업장키>. ★ v75: 읽기는 질의 한 번(orderByKey · limitToLast). ⚠️ 상수·상태는 여기(TDZ). */
 const PLAN_ROOT_ = 'plans';
 const PLAN_TIMEOUT_MS_ = 15000;              // 갈 곳 읽기/쓰기 응답 상한(저장과 같은 15초)
@@ -5477,7 +5477,7 @@ function initSchoolPhotos_(store) {
   document.getElementById('sp_add').onclick = function() { document.getElementById('sp_f1').click(); };
   document.getElementById('sp_shot').onclick = function() { document.getElementById('sp_f2').click(); };
   ['sp_f1', 'sp_f2'].forEach(function(id) {
-    document.getElementById(id).addEventListener('change', function(e) { spAddFiles_(e.target.files); e.target.value = ''; });
+    document.getElementById(id).addEventListener('change', function(e) { const el = e.target; spAddFiles_(el.files).then(function() { el.value = ''; }); });   // ★ v108: 다 읽은 뒤 비움
   });
   spSortable_(document.getElementById('sp_done'), function(ids) {
     spState_.done = ids.map(function(id) { return spState_.done.find(function(p) { return p.id === id; }); }).filter(Boolean);
@@ -5572,28 +5572,53 @@ function spConvertPending_(st, p) {
     spRenderDone_(); spPump_(); spIdle_(st);
   });
 }
+/* ★ v108: 안드로이드는 고른 파일을 나중에 열면 실패할 때가 있다 → 고른 즉시 통째로 읽어 사본을 쓴다 */
+function spReadFile_(f, retried) {
+  const read = f.arrayBuffer ? f.arrayBuffer() : new Promise(function(res, rej) {
+    const r = new FileReader();
+    r.onload = function() { res(r.result); };
+    r.onerror = function() { rej(r.error || new Error('READER')); };
+    r.readAsArrayBuffer(f);
+  });
+  return read.then(function(buf) {
+    if (!buf || !buf.byteLength) throw new Error('EMPTY');
+    return buf;
+  }).catch(function(e) {
+    if (retried) throw e;
+    return new Promise(function(res) { setTimeout(res, 1500); }).then(function() { return spReadFile_(f, true); });
+  });
+}
+function spFileInfo_(f, why) {
+  return [f.name || '이름없음', f.type || '형식없음', ((f.size || 0) / 1048576).toFixed(1) + 'MB', why].join(' · ');
+}
 function spAddFiles_(list) {
-  if (!spState_) return;
-  const st = spState_;
+  if (!spState_) return Promise.resolve();
+  const st = spState_, reads = [];
   Array.prototype.forEach.call(list || [], function(f) {
-    const byName = spIsHeicByName_(f);
-    if (!/^image\//.test(f.type || 'image/jpeg') && !byName && f.type !== 'application/octet-stream') return;
-    const p = { id: spNewId_(), seq: ++spSeq_, file: f, url: '', state: 'wait', thumb: '', takenAt: new Date(f.lastModified || Date.now()).toISOString() };
+    if (!/^image\//.test(f.type || 'image/jpeg') && !spIsHeicByName_(f) && f.type !== 'application/octet-stream') return;
+    const p = { id: spNewId_(), seq: ++spSeq_, file: f, url: '', state: 'prep', thumb: '', takenAt: new Date(f.lastModified || Date.now()).toISOString() };
+    p.info = spFileInfo_(f, '변환 실패');
     st.pending.push(p);
-    if (byName) { spConvertPending_(st, p); return; }                       // HEIC: 바로 변환
-    p.url = URL.createObjectURL(f);
-    if (!f.type || f.type === 'application/octet-stream') {                 // 형식이 비어 있으면 올리기 전에 파일 머리로 한 번 더 본다
-      p.state = 'prep';
-      spIsHeic_(f).then(function(isH) {
+    reads.push(spReadFile_(f).then(function(buf) {
+      if (spState_ !== st || st.pending.indexOf(p) < 0) return;
+      p.file = new File([buf], f.name || 'photo.jpg', { type: f.type, lastModified: f.lastModified || Date.now() });
+      if (spIsHeicByName_(p.file)) { spConvertPending_(st, p); return; }        // HEIC: 바로 변환
+      p.url = URL.createObjectURL(p.file);
+      return spIsHeic_(p.file).then(function(isH) {
         if (spState_ !== st || st.pending.indexOf(p) < 0) return;
-        if (isH) { spConvertPending_(st, p); return; }
+        if (isH && (!f.type || f.type === 'application/octet-stream')) { spConvertPending_(st, p); return; }
         p.state = 'wait'; spRenderDone_(); spPump_();
       });
-    }
+    }, function(e) {
+      if (spState_ !== st || st.pending.indexOf(p) < 0) return;
+      p.state = 'bad'; p.why = 'READ';
+      spMsg_(SP_WHY_.READ + ' (' + spFileInfo_(f, (e && (e.name !== 'Error' ? e.name : e.message)) || '읽기 거부') + ')', 'err');
+      spRenderDone_(); spIdle_(st);
+    }));
   });
   st.warned = false; spAskClear_();
   spRenderDone_();
-  spPump_();
+  return Promise.all(reads);
 }
 function spRenderPending_() { spRenderDone_(); }   // ★ v96: 처리 중인 사진도 '추가한 사진' 한 줄에 같이 그린다
 /* ★ v87: 학교는 올려서 완료된 사진 1장 이상이 필수(지원금 인정 기준). 불러오기 전에는 배지를 비워 둔다 */
@@ -5631,7 +5656,7 @@ function spRenderDone_() {
   });
   st.pending.forEach(function(p, j) {   // 올리는 중·올리지 못한·읽을 수 없는 사진: 맨 뒤에 같이 보인다(끌 수 없음)
     const d = document.createElement('div'); d.className = 'sp-it sp-lock'; d.dataset.id = p.id;
-    const ph = p.state === 'prep' ? '<div class="sp-ph">변환 중…</div>' : (p.state === 'bad' ? '<div class="sp-ph err">읽을 수 없는 사진</div>' : (p.noPreview || !p.url ? '<div class="sp-ph">미리보기 없음</div>' : ''));
+    const ph = p.state === 'prep' ? '<div class="sp-ph">준비 중…</div>' : (p.state === 'bad' ? '<div class="sp-ph err">읽을 수 없는 사진</div>' : (p.noPreview || !p.url ? '<div class="sp-ph">미리보기 없음</div>' : ''));
     const badge = p.state === 'up' ? '<span class="sp-st sp-up" data-t0="' + (p.t0 || Date.now()) + '">올리는 중</span>' : p.state === 'wait' ? '<span class="sp-st">대기</span>' : p.state === 'prep' ? '<span class="sp-st">변환 중</span>' :
                   p.state === 'err' ? '<span class="sp-st err">올리기 실패</span>' : '<span class="sp-st err">읽기 실패</span>';
     d.innerHTML = '<span class="sp-no">' + (st.done.length + j + 1) + '</span>' + badge + (ph || '<img alt="올리는 중인 사진 ' + (j + 1) + '">') + '<button type="button" class="sp-x"></button>';
@@ -5765,7 +5790,7 @@ function spPump_() {
         spIsHeic_(p.file).then(function(isH) {
           if (spState_ !== st || st.pending.indexOf(p) < 0) return;
           if (isH) { spConvertPending_(st, p); return; }
-          p.state = 'bad'; p.why = 'READ'; spMsg_(SP_WHY_.READ, 'err'); spRenderDone_(); spIdle_(st);
+          p.state = 'bad'; p.why = 'READ'; spMsg_(SP_WHY_.READ + ' (' + p.info + ')', 'err'); spRenderDone_(); spIdle_(st);
         });
         spPump_(); return;
       }
